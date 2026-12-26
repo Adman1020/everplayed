@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 
 import httpx
 
-from . import __version__, db, ingest
+from . import __version__, db, ingest, streaming
 from .poller import describe
 
 AGENT = {"User-Agent": f"Everplayed/{__version__}"}
@@ -22,7 +22,7 @@ job = {"running": False}
 _job_lock = threading.Lock()
 
 
-def start(place, name, work, total=None):
+def start(place, name, work, total=None, then=None):
     """Run one import at a time in the background. `work` yields (source, reports, skipped).
 
     `place` is the card on the Settings page it was started from, where its progress and result are shown.
@@ -44,6 +44,8 @@ def start(place, name, work, total=None):
                         job[k] += n
                     job["read"] += len(reports[i:i + 2000])
                 job["read"] += skipped
+            if then:
+                then()
             if not job["read"]:
                 job["error"] = "Nothing to import was found."
             else:
@@ -193,12 +195,27 @@ def _json_rows(data):
         return [json.loads(line) for line in text.splitlines() if line.strip()]
 
 
-def parse(name, data):
+def _streaming_csv(text, profile):
+    lines = text.splitlines()
+    # Some exports put a note or blank lines above the column names.
+    for skip in range(min(5, len(lines))):
+        head = [c.strip().lower() for c in next(csv.reader([lines[skip]]), [])]
+        read = streaming.recognise(head)
+        if read:
+            rows = [dict(zip(head, row, strict=False)) for row in csv.reader(io.StringIO("\n".join(lines[skip + 1:]))) if len(row) == len(head)]
+            return read(rows, profile) if rows else ("none", [], 0)
+
+
+def parse(name, data, profile=None):
     """Yield (source, reports, skipped) from one file."""
     if name.lower().endswith(".csv"):
-        yield lastfm_csv(data.decode("utf-8-sig"))
+        text = data.decode("utf-8-sig", "replace")
+        yield _streaming_csv(text, profile) or lastfm_csv(text)
         return
     rows = _json_rows(data)
+    if rows and isinstance(rows[0], dict) and {"dateWatched", "episodeTitle"} <= set(rows[0]):
+        yield streaming.prime_json(rows)
+        return
     convert = next(filter(None, map(recognise, rows)), None)
     if convert:
         yield from _grouped(rows, convert)
@@ -217,7 +234,7 @@ def _grouped(rows, convert):
     yield "none", [], skipped
 
 
-def from_file(path, name):
+def from_file(path, name, profile=None):
     def work():
         if zipfile.is_zipfile(path):
             with zipfile.ZipFile(path) as z:
@@ -226,14 +243,14 @@ def from_file(path, name):
                     if info.is_dir() or not low.endswith((".json", ".jsonl", ".csv")) or info.file_size > MAX_MEMBER:
                         continue
                     try:
-                        yield from parse(info.filename, z.read(info))
+                        yield from parse(info.filename, z.read(info), profile)
                     except (ValueError, KeyError, TypeError) as e:
                         # Exports carry plenty of other files (profile, ratings); only mention ones that look like history.
-                        if any(w in low for w in ("histor", "listen", "scrobble", "endsong")):
+                        if any(w in low for w in ("histor", "listen", "scrobble", "endsong", "viewing")) and "search" not in low:
                             job["notes"].append(f"Couldn't read {info.filename}: {e}")
         else:
             with open(path, "rb") as f:
-                yield from parse(name, f.read())
+                yield from parse(name, f.read(), profile)
 
     def cleanup():
         try:
@@ -285,7 +302,10 @@ def from_listenbrainz(user):
                     return
                 yield from _grouped(listens, listenbrainz_row)
                 before = listens[-1]["listened_at"]
-    start("lb", f"ListenBrainz ({user})", work, total)
+
+    def then():
+        db.put("listenbrainz", {"user": user})  # everything is in, so from here only new ones are needed
+    start("lb", f"ListenBrainz ({user})", work, total, then)
     db.put("listenbrainz_user", user)
     return total
 
@@ -356,8 +376,35 @@ def simkl_check():
     db.put("simkl_pending", None)
     if r.status_code != 200:
         raise ValueError("That Simkl sign-in has expired. Start it again.")
-    start("simkl", "Simkl", lambda: _simkl_work(p["client_id"], body["access_token"]))
+    start("simkl", "Simkl", lambda: _simkl_work(p["client_id"], body))
     return True
+
+
+def simkl_keep(cid, token, old=None):
+    """Store a sign-in. Simkl's last a week and are renewed for as long as they're used."""
+    cfg = (old or {}) | {"client_id": cid, "access_token": token["access_token"],
+                         "expires": int(time.time()) + int(token.get("expires_in") or 604800)}
+    if token.get("refresh_token"):
+        cfg["refresh_token"] = token["refresh_token"]
+    if cfg.get("activities"):
+        db.put("simkl", cfg)
+    return cfg
+
+
+def simkl_activities(http, cid):
+    r = _get(http, f"{SIMKL}/sync/activities", params=_simkl(cid))
+    r.raise_for_status()
+    return r.json()
+
+
+def simkl_pull(http, cid, since=None):
+    for kind in ("movies", "shows", "anime"):
+        # "original" gives only real dates; "yes" would invent some for shows marked watched in one go.
+        r = _get(http, f"{SIMKL}/sync/all-items/{kind}", params=_simkl(cid) | {
+            "extended": "full", "episode_watched_at": "yes", "include_all_episodes": "original",
+            "episode_tvdb_id": "yes"} | ({"date_from": since} if since else {}))
+        r.raise_for_status()
+        yield "simkl", list(simkl_reports(r.json() or {})), 0
 
 
 def simkl_reports(data):
@@ -382,11 +429,10 @@ def simkl_reports(data):
 
 
 def _simkl_work(cid, token):
-    with httpx.Client(timeout=120, headers=AGENT | {"Authorization": f"Bearer {token}"}) as http:
-        for kind in ("movies", "shows", "anime"):
-            # "original" gives only real dates; "yes" would invent some for shows marked watched in one go.
-            r = _get(http, f"{SIMKL}/sync/all-items/{kind}", params=_simkl(cid) | {
-                "extended": "full", "episode_watched_at": "yes", "include_all_episodes": "original",
-                "episode_tvdb_id": "yes"})
-            r.raise_for_status()
-            yield "simkl", list(simkl_reports(r.json() or {})), 0
+    with httpx.Client(timeout=120, headers=AGENT | {"Authorization": f"Bearer {token['access_token']}"}) as http:
+        # Asked first, so anything that changes during the import is picked up by the next check.
+        seen = simkl_activities(http, cid)
+        yield from simkl_pull(http, cid)
+    if token.get("refresh_token"):
+        simkl_keep(cid, token, {"activities": seen})
+        db.put("status_simkl", {"ok_at": int(time.time()), "error": None})

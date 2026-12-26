@@ -81,6 +81,21 @@ def _show(con, r):
     return found
 
 
+def _same_title(con, r, show_id, key):
+    """Match an episode known only by its title, as Netflix gives them, with the same one known by its number."""
+    name, numbered = norm(r["title"]), r.get("season") is not None and r.get("episode") is not None
+    if name == "unknown episode" or re.fullmatch(r"episode \d+", name):
+        return None
+    same = [i for i in con.execute("SELECT id, title, season, episode FROM items WHERE kind='episode' AND show_id=?"
+                                   f" AND episode IS {'' if numbered else 'NOT '}NULL", (show_id,))
+            if norm(i["title"]) == name and (None in (i["season"], r.get("season")) or i["season"] == r["season"])]
+    if len(same) != 1:
+        return None
+    if numbered:
+        con.execute("UPDATE items SET key=?, season=?, episode=? WHERE id=?", (key, r["season"], r["episode"], same[0]["id"]))
+    return same[0]["id"]
+
+
 def _find_item(con, r):
     """(item id or None, everything needed to create it)."""
     kind, ids = r["kind"], clean_ids(r.get("ids"))
@@ -102,6 +117,8 @@ def _find_item(con, r):
     if not found:
         row = con.execute("SELECT id FROM items WHERE kind=? AND key=?", (kind, key)).fetchone()
         found = row and row[0]
+    if not found and kind == "episode":
+        found = _same_title(con, r, show_id, key)
     if not found and kind == "movie" and not r.get("year"):
         rows = con.execute("SELECT id FROM items WHERE kind='movie' AND key GLOB ? LIMIT 2",
                            (re.sub(r"([*?\[])", r"[\1]", norm(r["title"])) + "|*",)).fetchall()
@@ -161,7 +178,7 @@ def _match(con, source, r, item, key, show_id):
     if item:
         ms = max(ms, con.execute("SELECT duration_ms FROM items WHERE id=?", (item,)).fetchone()[0] or 0)
     # Start of one report against end of the other is a whole track apart.
-    window = max(WINDOW[kind], min(ms // 1000, 6 * 3600) + 120)
+    window = max(WINDOW[kind], r.get("window") or 0, min(ms // 1000, 6 * 3600) + 120)
 
     # CROSS JOIN and the + signs make SQLite start from the few plays around this time; it guesses badly here.
     # Each source accounts for a play once, so plays this source already reported are taken. That keeps a song on

@@ -249,7 +249,8 @@ const pages = {
   settings,
 };
 
-const SOURCES = [["spotify", "Spotify isn't"], ["plex", "Plex isn't"], ["plex_account", "Your Plex account history isn't"], ["plex_shared", "Some shared Plex servers aren't"], ["jellyfin", "Jellyfin isn't"], ["emby", "Emby isn't"]];
+const SOURCES = [["spotify", "Spotify isn't"], ["plex", "Plex isn't"], ["plex_account", "Your Plex account history isn't"], ["plex_shared", "Some shared Plex servers aren't"], ["jellyfin", "Jellyfin isn't"], ["emby", "Emby isn't"],
+  ["listenbrainz", "ListenBrainz isn't"], ["simkl", "Simkl isn't"]];
 const notices = s => html`${SOURCES.map(([k, name]) => s[k].connected && (s[k].error
   ? html`<p class="notice"><strong>${name} being recorded.</strong> ${s[k].error} Since ${moment(s[k].failing_since)}. <a href="#/settings">Open settings</a></p>`
   : s[k].renew_soon && html`<p class="notice"><strong>Sign in to Spotify again before ${date(s[k].sign_in_ends)}.</strong> Spotify ends every sign-in after 180 days. <a href="#/settings">Open settings</a></p>`))}`;
@@ -273,6 +274,7 @@ let timer;
 async function settings() {
   const [s, tokens] = await Promise.all([get("status"), get("tokens")]);
   const sp = s.spotify, px = s.plex, direct = s.redirect_uri.startsWith("https://");
+  const synced = c => c.error ? html`<span class="bad">${c.error}</span>` : c.ok_at ? `Last checked ${moment(c.ok_at)}.` : "";
   const state = c => !c.connected ? "Not connected" : c.error ? html`<span class="bad">Not working</span>` : c.ok_at ? `Recording. Last checked ${moment(c.ok_at)}` : "Connected. First check starting";
   page.innerHTML = html`<h1>Settings</h1>${notices(s)}
   <h2>Connections</h2>
@@ -315,13 +317,17 @@ async function settings() {
   <h2>Bring in older history</h2>
   <p class="soft">Import as many as you like, in any order. The same play from two services is counted once, and importing again adds only what's new.</p>
   <section class="card"><h3>From a file</h3><p class="soft">Choose a ZIP, JSON or CSV file. These work:</p>
-    <ul class="steps soft"><li>Spotify: “Extended streaming history” from your account's privacy page. It can take up to 30 days to arrive.</li><li>Trakt: Settings, Data, Export.</li><li>ListenBrainz: Settings, Export data.</li><li>Last.fm: a CSV made by an export tool.</li></ul>
-    <form class="stack" id="file"><label>File<input type="file" name="file" required accept=".zip,.json,.jsonl,.csv"></label><button>Import file</button></form><div class="job" id="job-file" role="status"></div></section>
+    <ul class="steps soft"><li>Spotify: “Extended streaming history” from your account's privacy page. It can take up to 30 days to arrive.</li><li>Trakt: Settings, Data, Export.</li><li>ListenBrainz: Settings, Export data.</li><li>Last.fm: a CSV made by an export tool.</li>
+      <li>Netflix: “Download all” at the bottom of your <a href="https://www.netflix.com/viewingactivity" target="_blank" rel="noopener">viewing activity</a>, or the full copy of your information from Netflix, which has exact times.</li>
+      <li>Prime Video: the Prime Video data you request from Amazon.</li></ul>
+    <p class="soft small">Netflix and Prime Video don't say what you finished, so anything played for only a few minutes is left out. Repeat these to stay up to date.</p>
+    <form class="stack" id="file"><label>File<input type="file" name="file" required accept=".zip,.json,.jsonl,.csv"></label><label>Your profile, if the file has several (Netflix, Prime Video)<input name="profile" autocomplete="off"></label><button>Import file</button></form><div class="job" id="job-file" role="status"></div></section>
   <section class="card"><h3>From ListenBrainz</h3><form class="stack" id="lb"><label>Username<input name="user" required autocomplete="off"></label><p class="soft small" id="lbok" hidden>✓ Username found and saved</p>
-    <div class="bar" style="margin:0"><button class="go">Import</button><button type="button" id="lbchange" hidden>Change username</button></div></form><div class="job" id="job-lb" role="status"></div></section>
+    <div class="bar" style="margin:0"><button class="go">Import</button><button type="button" id="lbchange" hidden>Change username</button></div></form>
+    <label class="tick" id="lbsync" hidden><input type="checkbox" ${s.listenbrainz.connected ? new Safe("checked") : ""}><span><strong>Keep in sync</strong><span class="soft small">Checks for new listens every 15 minutes.</span><span class="small">${synced(s.listenbrainz)}</span></span></label><div class="job" id="job-lb" role="status"></div></section>
   <section class="card"><h3>From Last.fm</h3><p class="soft">Needs an API key. Since December 2026 Last.fm may only let Pro accounts read history this way. If yours is refused, use a CSV file.</p>
     <form class="stack" id="fm"><label>Username<input name="user" required autocomplete="off"></label><label>API key<input name="key" required autocomplete="off"></label><button>Import</button></form><div class="job" id="job-fm" role="status"></div></section>
-  <section class="card"><h3>From Simkl</h3><p class="soft">Create an app in <a href="https://simkl.com/settings/developer/" target="_blank" rel="noopener">Simkl's developer settings</a> and enter its client ID.</p>
+  <section class="card"><h3>From Simkl</h3>${s.simkl.connected && html`<div class="state"><strong>Kept in sync</strong><span class="soft small">Checked once a day, as Simkl asks</span></div><p class="small">${synced(s.simkl)}</p><div class="bar"><button data-check="simkl">Check now</button><button data-off="simkl">Stop syncing</button></div>`}<p class="soft">Imports your films and TV, then keeps them in sync. Create an app in <a href="https://simkl.com/settings/developer/" target="_blank" rel="noopener">Simkl's developer settings</a> and enter its client ID.</p>
     <form class="stack" id="simkl"><label>Client ID<input name="client_id" required autocomplete="off"></label><button>Sign in and import</button></form><div id="simklcode"></div><div class="job" id="job-simkl" role="status"></div></section>
   <h2>Pictures</h2>
   <section class="card" id="artwork"><label class="tick"><input type="checkbox" ${s.artwork.on ? new Safe("checked") : ""}><span><strong>Find missing pictures</strong>
@@ -407,13 +413,15 @@ async function settings() {
           <progress max="100" ${done === null ? "" : new Safe(`value="${done}"`)} aria-label="Import progress"></progress><p class="soft small">You can leave this page. It carries on by itself.</p>`
         : j.error ? html`<p class="bad"><strong>Import stopped${j.at ? `, ${moment(j.at)}` : ""}.</strong> ${j.error}</p>`
         : html`<p><strong>✓ Imported${place === "file" ? ` ${j.name}` : ""}${j.at ? `, ${moment(j.at)}` : ""}.</strong> ${count(j.new, "new play")}, ${num(j.merged)} matched to plays you already had, ${num(j.known)} imported before, ${num(j.skipped)} skipped.</p>
-          ${j.skipped > 0 && html`<p class="soft small">Skipped entries had no usable date, were podcasts, or were tracks played for under 30 seconds.</p>`}${(j.notes || []).map(n => html`<p class="small">${n}</p>`)}`;
+          ${j.skipped > 0 && html`<p class="soft small">Skipped entries had no usable date, were podcasts, or weren't played for long enough. A film watched in several sittings counts once.</p>`}${(j.notes || []).map(n => html`<p class="small">${n}</p>`)}`;
     }
   };
   const refresh = async () => { const got = await get("status"); s.import = got.import; s.last_imports = got.last_imports; job(); return !s.import.running; };
-  const watch = async () => { if (!await refresh()) wait(1200, refresh); };
+  // Once an import is done, show the syncing it turned on.
+  const finish = async () => { const done = await refresh(); if (done) for (const [box, c] of [["lb", "listenbrainz"], ["simkl", "simkl"]]) if (s.import.place === box && !s[c].connected && !s.import.error) { settings(); break; } return done; };
+  const watch = async () => { if (!await finish()) wait(1200, finish); };
   job();
-  if (s.import.running) wait(1200, refresh);
+  if (s.import.running) wait(1200, finish);
 
   /** A username that worked is kept and locked until "Change" is pressed. */
   const lockUser = user => {
@@ -421,9 +429,14 @@ async function settings() {
     box.value = user || "";
     box.readOnly = !!user;
     f.querySelector(".go").textContent = user ? "Check for new listens" : "Import";
-    el("lbok").hidden = el("lbchange").hidden = !user;
+    el("lbok").hidden = el("lbchange").hidden = el("lbsync").hidden = !user;
   };
   lockUser(s.listenbrainz_user);
+  el("lbsync").querySelector("input").onchange = async e => {
+    e.target.disabled = true;
+    try { await post("sync/listenbrainz", { on: e.target.checked }); } catch (x) { alert(x.message); }
+    settings();
+  };
   el("lbchange").onclick = () => { lockUser(""); el("lb").user.focus(); };
   if (px.signed_in) plexOther(s, el("plexother")).catch(e => { el("plexother").innerHTML = html`<p class="bad">${e.message}</p>`; });
   if (px.signed_in || px.connected) plexOptions(px, el("plexmore"), s.plex_account.connected || s.plex_shared.connected).catch(e => { el("plexmore").innerHTML = html`<p class="bad">${e.message}</p>`; });

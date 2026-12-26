@@ -22,7 +22,7 @@ one file on your own machine, with an open API, so that can't happen to it.
 
 - **Records by itself.** Music from Spotify, and music, films and TV from Plex, Jellyfin and Emby. Nothing to install
   in any of them, no Plex Pass, and you don't need to own the server.
-- **Brings your past with you.** Imports from Spotify, Last.fm, ListenBrainz, Trakt and Simkl.
+- **Brings your past with you.** Imports from Spotify, Last.fm, ListenBrainz, Trakt, Simkl, Netflix and Prime Video.
 - **Counts each play once**, even when several services report it.
 - **Shows it clearly.** Every artist, album, track, film and show has its own page, with plays over time.
 - **Tells you if it breaks.** A message by ntfy, Pushover, Telegram, Discord, Slack, Gotify or webhook when a connection stops working.
@@ -131,9 +131,16 @@ Import in any order, as often as you like. Importing again adds only what's new.
 |---|---|
 | **Spotify** | Request your *Extended streaming history* from Spotify's account privacy page, then upload the ZIP. It can take up to 30 days to arrive. |
 | **Last.fm** | Enter your username and API key, or upload a CSV from an export tool. Last.fm may refuse keys without a Pro subscription. |
-| **ListenBrainz** | Enter your username, or upload an export. |
+| **ListenBrainz** | Enter your username, or upload an export. New listens are then checked for every 15 minutes. |
 | **Trakt** | Upload the ZIP from Trakt's *Settings > Data > Export*. |
-| **Simkl** | Create an app in Simkl's developer settings, then enter its client ID. |
+| **Simkl** | Create an app in Simkl's developer settings, then enter its client ID. It's then checked once a day, which is the most Simkl allows. |
+| **Netflix** | Upload the CSV from *Download all* on your [viewing activity](https://www.netflix.com/viewingactivity) page. That only has dates. For exact times, request a copy of your information from Netflix and upload that. |
+| **Prime Video** | Request your Prime Video data from Amazon and upload the ZIP, or use the file made by [this browser script](https://github.com/caret-collective/watch-history-exporter-for-amazon-prime-video). |
+
+Netflix and Prime Video have no way for apps to connect, so repeat those imports to stay up to date. Their files don't say
+what you finished: films need 10 minutes in total and episodes a few, and sittings close together count as one play. If a
+file covers several profiles, you're asked which is yours. Prime Video doesn't always name the episode; those are recorded
+as "Unknown episode" of the right show.
 
 ## Pictures
 
@@ -231,4 +238,4 @@ python -m pytest
 
 ---
 
-<sub>Not affiliated with or endorsed by Spotify, Plex, Jellyfin, Emby, Last.fm, ListenBrainz, Trakt, Simkl, MusicBrainz, Wikimedia or TVmaze.</sub>
+<sub>Not affiliated with or endorsed by Spotify, Plex, Jellyfin, Emby, Netflix, Amazon, Last.fm, ListenBrainz, Trakt, Simkl, MusicBrainz, Wikimedia or TVmaze.</sub>

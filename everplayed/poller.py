@@ -20,6 +20,19 @@ _locks = {name: threading.Lock() for name in MODULES}
 _next = dict.fromkeys(MODULES, 0.0)
 
 
+def register(name, module, label, seconds):
+    MODULES[name], LABELS[name], EVERY[name] = module, label, seconds
+    _locks[name], _next[name] = threading.Lock(), 0.0
+
+
+def _due(name):
+    if time.time() < _next[name]:
+        return False
+    # Restarting shouldn't mean asking again for something that's only checked now and then.
+    last = (db.get(f"status_{name}") or {}).get("ok_at") or 0
+    return EVERY[name] < 3600 or time.time() - last >= EVERY[name]
+
+
 def connected(name):
     cfg = db.get(name)
     if name in ("plex_account", "plex_shared"):
@@ -67,8 +80,8 @@ def run(name):
 def _loop(stop):
     while not stop.wait(5):
         try:
-            for name in MODULES:
-                if connected(name) and time.time() >= _next[name] and not (db.get(f"status_{name}") or {}).get("sign_in"):
+            for name in list(MODULES):
+                if connected(name) and _due(name) and not (db.get(f"status_{name}") or {}).get("sign_in"):
                     run(name)
             today = time.strftime("%Y-%m-%d")
             if time.localtime().tm_hour >= 3 and db.get("last_backup") != today:

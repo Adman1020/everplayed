@@ -445,6 +445,8 @@ def test_file_with_nothing_useful(web):
 
 def test_simkl(web, outside):
     def handler(r):
+        if r.url.path == "/sync/activities":
+            return {"all": "2026-01-01T00:00:00Z"}
         if r.url.path == "/oauth2/device":
             return {"device_code": "D", "user_code": "AB-CD", "verification_uri": "https://simkl.com/pin", "interval": 5}
         if r.url.path == "/oauth2/token":

@@ -12,12 +12,12 @@ from pathlib import Path
 from typing import Any, Literal
 
 import httpx
-from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, UploadFile
+from fastapi import Depends, FastAPI, Form, HTTPException, Query, Request, Response, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import __version__, alerts, artwork, auth, db, importers, ingest, jellyfin, plex, plexuser, poller, spotify, stats
+from . import __version__, alerts, artwork, auth, db, importers, ingest, jellyfin, plex, plexuser, poller, spotify, stats, sync
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logging.getLogger("httpx").setLevel(logging.WARNING)
@@ -315,7 +315,7 @@ def status():
         "plex": {"connected": poller.connected("plex"), "signed_in": bool((px or {}).get("token")), "server": (px or {}).get("name"),
                  "account": (px or {}).get("account"), **(db.get("status_plex") or {})},
         **{name: {"connected": poller.connected(name), **(db.get(f"status_{name}") or {})}
-           for name in ("plex_account", "plex_shared")},
+           for name in ("plex_account", "plex_shared", "listenbrainz", "simkl")},
         **{name: {"connected": poller.connected(name), **{k: (db.get(name) or {}).get(k) for k in ("name", "username")},
                   **(db.get(f"status_{name}") or {})} for name in jellyfin.NAMES},
         "alerts": {"kind": (db.get("alerts") or {}).get("kind"), "error": db.get("alerts_error")},
@@ -366,6 +366,8 @@ def disconnect(name: str):
         raise HTTPException(404, "No such connection.")
     if name in jellyfin.NAMES:
         jellyfin.disconnect(name)
+    if name == "simkl":
+        sync.sign_out_simkl()
     # Both of the other Plex routes use the same sign-in.
     for n in ("plex", "plex_account", "plex_shared") if name == "plex" else (name,):
         db.put(n, None)
@@ -538,12 +540,22 @@ class RemoteImport(BaseModel):
     key: str | None = None
 
 
+@app.post("/api/sync/listenbrainz", include_in_schema=False, dependencies=Web)
+def sync_listenbrainz(body: Switch):
+    user = db.get("listenbrainz_user")
+    if body.on and not user:
+        raise HTTPException(400, "Import from ListenBrainz first.")
+    db.put("listenbrainz", {"user": user} if body.on else None)
+    db.put("status_listenbrainz", None)
+    return poller.run("listenbrainz") if body.on else {"ok": True}
+
+
 class SimklStart(BaseModel):
     client_id: str
 
 
 @app.post("/api/import/file", include_in_schema=False, dependencies=Web)
-def import_file(file: UploadFile):
+def import_file(file: UploadFile, profile: str = Form("", max_length=200)):
     db.DATA_DIR.mkdir(parents=True, exist_ok=True)
     fd, name = tempfile.mkstemp(prefix="import-", dir=db.DATA_DIR)
     path = Path(name)
@@ -551,7 +563,7 @@ def import_file(file: UploadFile):
         with os.fdopen(fd, "wb") as out:
             while chunk := file.file.read(1 << 20):
                 out.write(chunk)
-        importers.from_file(path, file.filename or "upload")
+        importers.from_file(path, file.filename or "upload", profile.strip() or None)
     except BaseException:
         path.unlink(missing_ok=True)
         raise
