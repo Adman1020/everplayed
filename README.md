@@ -1,97 +1,191 @@
+<div align="center">
+
+<img src="everplayed/static/icon.svg" width="76" height="76" alt="">
+
 # Everplayed
 
-[Open in Claude Code](https://claude.ai/code?repositories=Adman1020%2Feverplayed&prompt=Read%20README.md%20and%20CLAUDE.md%2C%20then%20suggest%20the%20next%20steps%20for%20this%20project.)
+**Your full listening and watching history, on your own server.**
 
-Status: working
+Sign in to Spotify and Plex once. Everything you play is recorded from then on.
 
-Your full listening and watching history, on your own server. Sign in to Spotify and Plex once and everything you play
-is recorded from then on. Nothing to add to Plex or Spotify, and nobody who can put your history behind a paywall.
+[![build](https://github.com/Adman1020/everplayed/actions/workflows/build.yml/badge.svg)](https://github.com/Adman1020/everplayed/actions/workflows/build.yml)
 
-- Music from Spotify and Plex, films and TV from Plex. No Plex Pass needed.
-- Imports from Spotify, Trakt, Last.fm, ListenBrainz and Simkl. A play found in several services counts once.
-- Pages for every artist, album, show, film and track, with plays over time.
-- An API for reading your history and sending plays from other apps.
-- A message to your phone if recording stops.
-- One SQLite file, backed up nightly. Download everything as CSV or JSON at any time.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/artist-dark.png">
+  <img src="docs/artist-light.png" width="820" alt="An artist page: 1,817 listens, first and last listen, a chart of plays per month over five years, and top tracks and albums">
+</picture>
 
-## Install on Unraid
+</div>
 
-1. Install the **Compose Manager Plus** plugin from Community Applications.
-2. Add a stack, paste in [`docker-compose.yml`](docker-compose.yml), set `TZ`, and choose **Compose Up**.
-3. Open `http://<your server>:8484` and choose a password.
+Services that track what you play keep moving history and API access behind a subscription. Everplayed keeps yours in
+one file on your own machine, with an open API, so that can't happen to it.
 
-To update: **Compose Pull**, then **Compose Up**. If your appdata share is on a cache drive, using
-`/mnt/cache/appdata/everplayed` in the compose file is faster.
+- **Records by itself.** Music from Spotify and Plex, films and TV from Plex. Nothing to install in either, and no Plex Pass.
+- **Brings your past with you.** Imports from Spotify, Last.fm, ListenBrainz, Trakt and Simkl.
+- **Counts each play once**, even when several services report it.
+- **Shows it clearly.** Every artist, album, track, film and show has its own page, with plays over time.
+- **Tells you if it breaks.** A message by ntfy, Discord or webhook when a connection stops working.
+- **Works with other apps.** Read your history or send plays through the API. It also accepts ListenBrainz scrobblers.
+- **Yours to take away.** One SQLite file, backed up nightly, with CSV and JSON downloads.
 
-Keep it on your home network, or behind a reverse proxy with https if you open it to the internet.
+<div align="center">
+<img src="docs/history.png" width="290" alt="History on a phone: films, episodes and tracks listed by day">
+&nbsp;&nbsp;
+<img src="docs/top.png" width="290" alt="Most played artists on a phone, with a bar and a count for each">
+<br><sub>Screenshots use sample data.</sub>
+</div>
 
-## Connect
+> [!NOTE]
+> Everplayed is new. Keep your accounts elsewhere until you've seen it record reliably for you, and please
+> [open an issue](https://github.com/Adman1020/everplayed/issues) if something isn't right.
 
-**Plex.** Settings > Sign in to Plex. You must own the server. The first check reads everything the server remembers.
-If the server isn't found, choose **Connect by address instead** and enter its home network address, such as
-`http://192.168.1.10:32400`. That doesn't depend on plex.tv, and says what's wrong if it can't connect. To check by hand,
-open `http://<server>:32400/identity`: `claimed="0"` means the server isn't linked to any Plex account.
+## Install
 
-**Spotify.** Spotify needs you to make your own free app, and its owner needs Premium.
-1. In the [developer dashboard](https://developer.spotify.com/dashboard), create an app with Web API and the redirect
-   URI shown in Everplayed's settings (`http://127.0.0.1:8484/spotify/callback`).
-2. Paste its Client ID into Everplayed and sign in.
-3. Spotify sends you to a page that won't load. Copy that page's address into Everplayed. (Spotify doesn't allow plain
-   home network addresses. With https and `PUBLIC_URL` set, this step isn't needed.)
+You need Docker on a machine that stays on (amd64).
 
-**Alerts.** Settings > Alerts sends to ntfy, Discord, or any webhook such as Home Assistant's, which receives
-`title`, `message` and `event` (`down`, `up`, `renew`, `warning` or `test`). Everplayed can't tell you that it is itself
-switched off, so point Uptime Kuma or similar at `http://<your server>:8484/health` for that.
+**Docker Compose**
 
-## Limits to know about
+```yaml
+services:
+  everplayed:
+    image: ghcr.io/adman1020/everplayed:latest
+    container_name: everplayed
+    restart: unless-stopped
+    ports:
+      - "8484:8484"
+    volumes:
+      - ./everplayed:/data
+    environment:
+      TZ: Europe/London   # your time zone
+      PUID: 1000          # the user and group that should own the data folder
+      PGID: 1000
+```
 
-- **Spotify gives only the last 50 tracks**, so more than that during an outage is a gap. Importing your extended
-  streaming history fills it. Plex has no such limit: Everplayed catches up from the server's history.
+**Unraid:** install the **Compose Manager Plus** plugin, add a stack, and paste in
+[`docker-compose.yml`](docker-compose.yml), which already has Unraid's paths and user.
+
+Then open `http://<your server>:8484`, choose a password, and go to **Settings**.
+
+> [!IMPORTANT]
+> Keep Everplayed on your home network, or put it behind a reverse proxy with https if you open it to the internet.
+
+## Connect your accounts
+
+### Plex
+
+Choose **Sign in to Plex**. You need to own the server, because only its owner can read play history. The first check
+brings in everything the server remembers.
+
+If your server isn't found, choose **Connect by address instead** and enter its home network address, such as
+`http://192.168.1.10:32400`. This doesn't depend on plex.tv, and it tells you what's wrong if it can't connect.
+
+### Spotify
+
+Spotify requires you to use your own developer app. It's free to make, but needs a Premium account.
+
+1. In the [Spotify developer dashboard](https://developer.spotify.com/dashboard), create an app. Choose **Web API** and
+   add the redirect URI shown in Everplayed's settings.
+2. Paste the app's **Client ID** into Everplayed and sign in.
+3. Spotify sends you to a page that won't load. That's expected: copy its address and paste it into Everplayed.
+
+Step 3 is needed because Spotify doesn't allow plain home network addresses. If you use https and set `PUBLIC_URL`,
+you can skip it.
+
+### Alerts
+
+Under **Settings > Alerts**, choose ntfy, Discord, or a webhook such as Home Assistant's. You're told when a connection
+has failed for 30 minutes, when it recovers, and before your Spotify sign-in runs out.
+
+Everplayed can't tell you that it's switched off itself. For that, point a monitor such as Uptime Kuma at
+`http://<your server>:8484/health`.
+
+## Bring in your history
+
+Import in any order, as often as you like. Importing again adds only what's new.
+
+| From | How |
+|---|---|
+| **Spotify** | Request your *Extended streaming history* from Spotify's account privacy page, then upload the ZIP. It can take up to 30 days to arrive. |
+| **Last.fm** | Enter your username and API key, or upload a CSV from an export tool. Last.fm may refuse keys without a Pro subscription. |
+| **ListenBrainz** | Enter your username, or upload an export. |
+| **Trakt** | Upload the ZIP from Trakt's *Settings > Data > Export*. |
+| **Simkl** | Create an app in Simkl's developer settings, then enter its client ID. |
+
+## Good to know
+
+- **Spotify only shares your last 50 tracks.** If Everplayed is off for longer than that, plays are missed. Importing
+  your extended streaming history fills the gap. Plex has no such limit, so it catches up by itself.
 - **Spotify ends every sign-in after 180 days.** You're reminded 14, 3 and 1 days before.
-- **Podcasts** aren't shared by Spotify's API.
-- If you play the same song on two services within about 10 minutes, it counts as one play. For the same film or
-  episode it's 12 hours. Repeats within one service are always counted separately.
-- Last.fm may refuse to give history to API keys without Pro. A CSV from an export tool works instead.
+- **Spotify doesn't share podcasts**, so they aren't recorded.
+- **Two services, one play.** The same song on two different services within about 10 minutes counts once. For a film or
+  episode it's 12 hours. Repeats within one service always count separately.
+
+<details>
+<summary><strong>How plays are matched</strong></summary>
+
+Every report from every service is kept exactly as it arrived. A report is matched to a play you already have when:
+
+- it's the same thing, by IMDb, TMDB or TVDB ID, or by name (ignoring accents, "feat." and "Remastered"),
+- it was at about the same time, and
+- that service hasn't already reported that play.
+
+If you remove a play, it stays removed, whichever service mentions it next.
+</details>
 
 ## API
 
-Create a token in Settings and send it as `Authorization: Bearer <token>`. Give each app its own token: that's how plays
-from different apps are matched. The full reference is at `/docs`.
+Create a token under **Settings > Other apps** and send it as `Authorization: Bearer <token>`. Give each app its own
+token, so plays from different apps can be matched. The full reference is at `/docs` on your server.
 
-| | |
+| Request | What it does |
 |---|---|
-| `GET /api/history?type=movie&from=2026-01-01&ids=true` | Plays, newest first, with IMDb, TMDB and TVDB IDs |
-| `GET /api/top/artist?from=2026-01-01` | Most played `artist`, `album`, `track`, `movie` or `show` |
-| `GET /api/timeline?artist=Radiohead` | Plays per day, month or year |
-| `GET /api/totals`, `GET /api/search?q=` | Counts, and search |
+| `GET /api/history` | Plays, newest first. Filter with `type`, `from`, `to`, `artist` or `q`; add `ids=true` for IMDb, TMDB and TVDB IDs |
+| `GET /api/top/{by}` | Most played `artist`, `album`, `track`, `movie` or `show` |
+| `GET /api/timeline` | Plays per day, month or year |
+| `GET /api/totals` | Counts, first play and last play |
+| `GET /api/search?q=` | Search |
 | `GET /api/status` | Whether each connection is working |
-| `GET /api/export?format=json` | Everything |
+| `GET /api/export` | Everything, as JSON or CSV |
 | `POST /api/scrobble` | Record a play, or a list of them |
 
 ```sh
-curl http://tower:8484/api/scrobble -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
-  -d '{"kind": "movie", "title": "Heat", "year": 1995, "ids": {"tmdb": 949}, "played_at": 1767225600}'
+curl http://localhost:8484/api/scrobble \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"kind": "movie", "title": "Heat", "year": 1995, "ids": {"tmdb": 949}}'
 ```
 
-Scrobblers that let you set a ListenBrainz server can use `http://<your server>:8484` with a token.
+**ListenBrainz scrobblers:** in any app that lets you set a ListenBrainz server, use `http://<your server>:8484` and a token.
 
-## How a play is counted once
+**Webhook alerts** receive JSON with `title`, `message` and `event` (`down`, `up`, `renew`, `warning` or `test`).
 
-Every report from every service is kept as it arrived. A report is matched to an existing play when it's the same thing
-(by IMDb, TMDB or TVDB ID, or by name ignoring accents, "feat." and "Remastered") at about the same time, and that
-service hasn't already reported that play. If you remove a play, it stays removed whichever service mentions it next.
+## Settings
 
-## Next step
-
-- Run it on Unraid with real accounts. Everything so far was tested against stand-ins for the outside services.
-- Check how far back the Plex server's history goes.
-- Check Spotify's developer terms before feeding Spotify data to AI recommendations.
-
-## Settings (environment)
+Set these as environment variables.
 
 | Name | Default | |
 |---|---|---|
 | `TZ` | UTC | Time zone for days and charts |
-| `PUBLIC_URL` | | Your https address, if you have one |
 | `PUID`, `PGID` | 99, 100 | Who owns the data folder |
+| `PUBLIC_URL` | | Your https address, if you have one |
 | `SPOTIFY_MINUTES`, `PLEX_MINUTES` | 5 | Minutes between checks |
+
+**Updating:** `docker compose pull`, then `docker compose up -d`.
+
+**Backups:** a copy is made every night in the `backups` folder, and the last 14 are kept. They're on the same disk as
+the original, so copy them somewhere else too. To restore, stop Everplayed, delete `everplayed.db-wal` and
+`everplayed.db-shm` if they're there, and copy a backup over `everplayed.db`. The database holds your Spotify and Plex
+sign-ins, so keep it private.
+
+## Development
+
+Python (FastAPI and SQLite) and plain JavaScript, with no build step.
+
+```sh
+pip install -r requirements.txt -r requirements-dev.txt
+uvicorn everplayed.main:app --port 8484 --reload   # data goes in ./data
+python -m pytest
+```
+
+---
+
+<sub>Not affiliated with or endorsed by Spotify, Plex, Last.fm, ListenBrainz, Trakt or Simkl.</sub>

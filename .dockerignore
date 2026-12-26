@@ -4,3 +4,4 @@ tests
 data
 **/__pycache__
 *.md
+docs
