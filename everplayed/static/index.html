@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Everplayed</title>
+<link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header hidden>
+  <a class="brand" href="#/"><img src="/static/icon.svg" alt="" width="26" height="26">Everplayed</a>
+  <nav aria-label="Main">
+    <a href="#/">History</a><a href="#/top/artist">Most played</a><a href="#/settings">Settings</a>
+  </nav>
+  <form id="find" role="search"><input type="search" name="q" placeholder="Search your history" aria-label="Search your history"></form>
+</header>
+<main id="page" tabindex="-1"></main>
+<div id="tip" role="status" hidden></div>
+<noscript>Everplayed needs JavaScript.</noscript>
+<script type="module" src="/static/app.js"></script>
+</body>
+</html>

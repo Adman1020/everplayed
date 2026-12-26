@@ -1,0 +1,541 @@
+"""The web server: page, API, and a ListenBrainz-compatible API for existing scrobblers."""
+import csv
+import io
+import json
+import logging
+import os
+import tempfile
+import time
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any
+
+import httpx
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, UploadFile
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from . import __version__, alerts, auth, db, importers, ingest, plex, poller, spotify, stats
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+logging.getLogger("httpx").setLevel(logging.WARNING)
+STATIC = Path(__file__).parent / "static"
+PUBLIC_URL = os.environ.get("PUBLIC_URL", "").rstrip("/")
+
+
+@asynccontextmanager
+async def lifespan(_):
+    db.connect().close()
+    stop = poller.start() if os.environ.get("EVERPLAYED_POLL", "1") != "0" else None
+    if stop:
+        alerts.start(stop)
+    yield
+    if stop:
+        stop.set()
+
+
+app = FastAPI(title="Everplayed", version=__version__, lifespan=lifespan,
+              description="Your own listening and watching history. Send `Authorization: Bearer <token>`; "
+                          "create tokens on the Settings page.")
+
+
+@app.exception_handler(ValueError)
+async def bad_value(_, e):
+    return JSONResponse({"detail": str(e)}, 400)
+
+
+@app.exception_handler(httpx.HTTPError)
+async def upstream(_, e):
+    return JSONResponse({"detail": poller.describe(e)}, 502)
+
+
+@app.middleware("http")
+async def harden(request: Request, call_next):
+    r = await call_next(request)
+    r.headers["X-Content-Type-Options"] = "nosniff"
+    r.headers["Referrer-Policy"] = "no-referrer"
+    r.headers["X-Frame-Options"] = "DENY"
+    if not request.url.path.startswith("/docs"):
+        r.headers["Content-Security-Policy"] = ("default-src 'self'; img-src 'self' https: data:; "
+                                                "style-src 'self' 'unsafe-inline'; frame-ancestors 'none'")
+    if request.url.path.startswith("/api/") and "cache-control" not in r.headers:
+        r.headers["Cache-Control"] = "no-store"
+    return r
+
+
+def user(request: Request) -> str:
+    """Signed in on the page, or an app with a token."""
+    name = auth.token_owner(request.headers.get("authorization"))
+    if name:
+        return name
+    if auth.session_ok(request.cookies.get(auth.COOKIE)):
+        return "web"
+    raise HTTPException(401, "Sign in, or send an API token.")
+
+
+def owner(request: Request):
+    """Settings need the page's own sign-in; app tokens can't change them."""
+    if not auth.session_ok(request.cookies.get(auth.COOKIE)):
+        raise HTTPException(401, "Sign in first.")
+
+
+Web, App = [Depends(owner)], [Depends(user)]
+
+# ---------- signing in ----------
+
+
+class Password(BaseModel):
+    password: str
+    current: str | None = None
+
+
+def _sign_in(request, response):
+    secure = request.url.scheme == "https" or PUBLIC_URL.startswith("https://")
+    response.set_cookie(auth.COOKIE, auth.new_session(), max_age=auth.SESSION_DAYS * 86400, httponly=True,
+                        samesite="lax", secure=secure)
+    return {"ok": True}
+
+
+@app.get("/api/session", include_in_schema=False)
+def session(request: Request):
+    return {"set_up": auth.is_set_up(), "signed_in": auth.session_ok(request.cookies.get(auth.COOKIE)),
+            "version": __version__}
+
+
+@app.post("/api/setup", include_in_schema=False)
+def setup(body: Password, request: Request, response: Response):
+    with db.WRITE_LOCK:
+        if auth.is_set_up():
+            raise HTTPException(409, "A password is already set.")
+        auth.set_password(body.password)
+    return _sign_in(request, response)
+
+
+@app.post("/api/login", include_in_schema=False)
+def login(body: Password, request: Request, response: Response):
+    if not auth.check_password(body.password):
+        raise HTTPException(401, "That password isn't right.")
+    return _sign_in(request, response)
+
+
+@app.post("/api/logout", include_in_schema=False)
+def logout(request: Request, response: Response):
+    auth.end_session(request.cookies.get(auth.COOKIE))
+    response.delete_cookie(auth.COOKIE)
+    return {"ok": True}
+
+
+@app.post("/api/password", include_in_schema=False, dependencies=Web)
+def password(body: Password, request: Request, response: Response):
+    if not auth.check_password(body.current or ""):
+        raise HTTPException(400, "Your current password isn't right.")
+    auth.set_password(body.password)
+    return _sign_in(request, response)
+
+
+# ---------- history ----------
+
+TYPE = Query(None, alias="type", description="music, movie or tv")
+FROM = Query(None, alias="from", description="Date (2026-01-31) or Unix time")
+TO = Query(None, description="Date (included) or Unix time")
+
+
+def filters(kind: str | None = TYPE, start: str | None = FROM, to: str | None = TO, artist: str | None = None,
+            album: str | None = None, show_id: int | None = None, item_id: int | None = None,
+            q: str | None = Query(None, description="Words to find")):
+    return dict(kind=kind, start=stats.when(start), end=stats.when(to, end=True), artist=artist, album=album,
+                show_id=show_id, item_id=item_id, q=q)
+
+
+@app.get("/api/history", dependencies=App, tags=["History"])
+def get_history(f=Depends(filters), limit: int = Query(50, ge=1, le=1000), before: str | None = None, ids: bool = False):
+    """Plays, newest first. Pass `next` back as `before` for the next page; `ids=true` adds IMDb, TMDB and other IDs."""
+    with db.read() as con:
+        return stats.history(con, limit, before, ids, **f)
+
+
+@app.get("/api/totals", dependencies=App, tags=["History"])
+def get_totals(f=Depends(filters)):
+    with db.read() as con:
+        return stats.totals(con, **f)
+
+
+@app.get("/api/timeline", dependencies=App, tags=["History"])
+def get_timeline(f=Depends(filters), bucket: str = "auto"):
+    """Plays per day, month or year."""
+    with db.read() as con:
+        return stats.timeline(con, bucket, **f)
+
+
+@app.get("/api/top/{by}", dependencies=App, tags=["History"])
+def get_top(by: str, f=Depends(filters), limit: int = Query(20, ge=1, le=500)):
+    """Most played `artist`, `album`, `track`, `movie` or `show`."""
+    f.pop("kind")
+    with db.read() as con:
+        return stats.top(con, by, limit, **f)
+
+
+@app.get("/api/search", dependencies=App, tags=["History"])
+def get_search(q: str = Query(min_length=1, max_length=200)):
+    with db.read() as con:
+        return stats.search(con, q)
+
+
+@app.get("/api/export", dependencies=App, tags=["History"])
+def export(format: str = Query("json", pattern="^(json|csv)$")):
+    """The whole history as one file: JSON (one play per line, with IDs) or CSV."""
+    def pages():
+        before = None
+        with db.read() as con:
+            while True:
+                page = stats.history(con, 1000, before, format == "json")
+                yield page["plays"]
+                before = page["next"]
+                if not before:
+                    return
+
+    def body():
+        cols = ["played_at", "kind", "title", "artist", "album", "show", "season", "episode", "year", "source"]
+        if format == "csv":
+            yield ",".join(cols) + "\n"
+        for page in pages():
+            if format == "json":
+                yield "".join(json.dumps(p, ensure_ascii=False) + "\n" for p in page)
+            else:
+                out = io.StringIO()
+                csv.DictWriter(out, cols, extrasaction="ignore").writerows(page)
+                yield out.getvalue()
+    name = f"everplayed-{time.strftime('%Y-%m-%d')}.{'jsonl' if format == 'json' else 'csv'}"
+    return StreamingResponse(body(), media_type="application/x-ndjson" if format == "json" else "text/csv",
+                             headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+
+class Scrobble(BaseModel):
+    kind: str = Field(description="track, movie or episode")
+    title: str
+    played_at: int | None = Field(None, description="Unix seconds when it started; now if left out")
+    artist: str | None = None
+    album: str | None = None
+    show: str | None = None
+    season: int | None = None
+    episode: int | None = None
+    year: int | None = None
+    duration_ms: int | None = None
+    ids: dict[str, Any] | None = Field(None, description='Such as {"imdb": "tt0133093", "tmdb": 603}')
+    show_ids: dict[str, Any] | None = None
+    source_id: str | None = Field(None, description="Your own ID for this play, so a retry isn't counted twice")
+
+
+@app.post("/api/scrobble", tags=["Scrobble"])
+def scrobble(body: Scrobble | list[Scrobble], who: str = Depends(user)):
+    """Record one play, or a list of them."""
+    counts = {"new": 0, "merged": 0, "known": 0}
+    reports = []
+    for s in body if isinstance(body, list) else [body]:
+        r = s.model_dump()
+        r["raw"] = s.model_dump(exclude_none=True)
+        r["played_at"] = r["played_at"] or int(time.time())
+        if why := ingest.problem(r):
+            raise HTTPException(422, why)
+        r["source_id"] = r["source_id"] or "|".join(
+            str(r[k] or "") for k in ("kind", "played_at", "artist", "show", "season", "episode", "title"))
+        reports.append(r)
+    with db.write() as con:
+        for r in reports:
+            counts[ingest.add(con, f"app:{who}", r)] += 1
+    return counts
+
+
+@app.delete("/api/plays/{play_id}", dependencies=App, tags=["History"])
+def delete_play(play_id: int):
+    """Remove a play. No later check or import brings it back, whichever service it comes from."""
+    with db.write() as con:
+        if not con.execute("UPDATE plays SET hidden=1 WHERE id=? AND NOT hidden", (play_id,)).rowcount:
+            raise HTTPException(404, "No such play.")
+    return {"ok": True}
+
+
+def _image(row):
+    got = row and (row[0] or "").startswith("plex:") and plex.image(row[0][5:])
+    if not got:
+        raise HTTPException(404, "No picture.")
+    return Response(got[0], media_type=got[1], headers={"Cache-Control": "private, max-age=604800"})
+
+
+@app.get("/api/image/show/{show_id}", dependencies=App, include_in_schema=False)
+def show_image(show_id: int):
+    with db.read() as con:
+        row = con.execute("SELECT image FROM shows WHERE id=?", (show_id,)).fetchone()
+    return _image(row)
+
+
+@app.get("/api/image/{item_id}", dependencies=App, include_in_schema=False)
+def item_image(item_id: int):
+    with db.read() as con:
+        row = con.execute("SELECT COALESCE(i.image, s.image) FROM items i LEFT JOIN shows s ON s.id=i.show_id"
+                          " WHERE i.id=?", (item_id,)).fetchone()
+    return _image(row)
+
+
+# ---------- connections ----------
+
+@app.get("/api/status", dependencies=App, tags=["Status"])
+def status():
+    """Whether each connection is recording."""
+    sp, px = db.get("spotify"), db.get("plex")
+    now, ends = time.time(), spotify.expires_at()
+    out = {
+        "spotify": {"connected": bool(sp), "client_id": (sp or {}).get("client_id"), "sign_in_ends": ends,
+                    "renew_soon": bool(ends and ends < now + 21 * 86400), **(db.get("status_spotify") or {})},
+        "plex": {"connected": poller.connected("plex"), "signed_in": bool(px), "server": (px or {}).get("name"),
+                 "account": (px or {}).get("account"), **(db.get("status_plex") or {})},
+        "alerts": {"kind": (db.get("alerts") or {}).get("kind"), "error": db.get("alerts_error")},
+        "last_backup": db.get("last_backup"), "redirect_uri": redirect_uri(), "import": importers.job}
+    with db.read() as con:
+        out["log"] = [dict(r) for r in con.execute("SELECT at, source, level, message FROM log ORDER BY id DESC LIMIT 20")]
+    return out
+
+
+def redirect_uri():
+    # Spotify only allows https addresses or 127.0.0.1. Without https, the page asks for the address to be pasted back.
+    return f"{PUBLIC_URL if PUBLIC_URL.startswith('https://') else 'http://127.0.0.1:8484'}/spotify/callback"
+
+
+class SpotifyStart(BaseModel):
+    client_id: str = Field(pattern=r"^\s*[0-9a-zA-Z]{32}\s*$")
+
+
+class SpotifyFinish(BaseModel):
+    url: str
+
+
+@app.post("/api/spotify/start", include_in_schema=False, dependencies=Web)
+def spotify_start(body: SpotifyStart):
+    return {"url": spotify.begin(body.client_id.strip(), redirect_uri())}
+
+
+@app.post("/api/spotify/finish", include_in_schema=False, dependencies=Web)
+def spotify_finish(body: SpotifyFinish):
+    spotify.finish(body.url)
+    return poller.run("spotify")
+
+
+@app.post("/api/{name}/check", include_in_schema=False, dependencies=Web)
+def check_now(name: str):
+    if name not in poller.MODULES or not poller.connected(name):
+        raise HTTPException(404, "Not connected.")
+    return poller.run(name)
+
+
+@app.delete("/api/connections/{name}", include_in_schema=False, dependencies=Web)
+def disconnect(name: str):
+    if name not in poller.MODULES:
+        raise HTTPException(404, "No such connection.")
+    db.put(name, None)
+    db.put(f"status_{name}", None)
+    return {"ok": True}
+
+
+@app.post("/api/plex/start", include_in_schema=False, dependencies=Web)
+def plex_start():
+    return plex.begin()
+
+
+@app.get("/api/plex/pin", include_in_schema=False, dependencies=Web)
+def plex_pin():
+    return {"signed_in": plex.check()}
+
+
+@app.get("/api/plex/servers", include_in_schema=False, dependencies=Web)
+def plex_servers():
+    return [{"id": s["id"], "name": s["name"]} for s in plex.servers()] if db.get("plex") else []
+
+
+@app.get("/api/plex/accounts", include_in_schema=False, dependencies=Web)
+def plex_accounts():
+    return plex.accounts() if poller.connected("plex") else []
+
+
+class PlexServer(BaseModel):
+    id: str
+    address: str | None = Field(None, pattern=r"^(https?://[^\s/]+/?)?$")
+
+
+@app.post("/api/plex/server", include_in_schema=False, dependencies=Web)
+def plex_server(body: PlexServer):
+    plex.use_server(body.id, body.address)
+    return {"ok": True}
+
+
+class PlexAccount(BaseModel):
+    id: int
+
+
+@app.post("/api/plex/account", include_in_schema=False, dependencies=Web)
+def plex_account(body: PlexAccount):
+    db.put("plex", dict(db.get("plex"), account=body.id))
+    return {"ok": True}
+
+
+# ---------- alerts ----------
+
+class Alerts(BaseModel):
+    kind: str = Field(pattern="^(ntfy|discord|webhook)$")
+    url: str = Field(pattern=r"^https?://\S+$")
+    token: str | None = None
+
+
+@app.post("/api/alerts", include_in_schema=False, dependencies=Web)
+def set_alerts(body: Alerts):
+    alerts.configure(body.kind, body.url, (body.token or "").strip())
+    db.put("alerts_error", None)
+    return {"ok": True}
+
+
+@app.delete("/api/alerts", include_in_schema=False, dependencies=Web)
+def stop_alerts():
+    db.put("alerts", None)
+    db.put("alerts_error", None)
+    return {"ok": True}
+
+
+# ---------- app tokens ----------
+
+class TokenName(BaseModel):
+    name: str = Field(min_length=1, max_length=60)
+
+
+@app.get("/api/tokens", include_in_schema=False, dependencies=Web)
+def tokens():
+    with db.read() as con:
+        return [dict(r) for r in con.execute("SELECT id, name, created, last_used FROM tokens ORDER BY id")]
+
+
+@app.post("/api/tokens", include_in_schema=False, dependencies=Web)
+def create_token(body: TokenName):
+    return {"token": auth.new_token(body.name.strip())}
+
+
+@app.delete("/api/tokens/{token_id}", include_in_schema=False, dependencies=Web)
+def delete_token(token_id: int):
+    with db.write() as con:
+        con.execute("DELETE FROM tokens WHERE id=?", (token_id,))
+    return {"ok": True}
+
+
+# ---------- imports ----------
+
+class RemoteImport(BaseModel):
+    user: str = Field(min_length=1, max_length=100)
+    key: str | None = None
+
+
+class SimklStart(BaseModel):
+    client_id: str
+
+
+@app.post("/api/import/file", include_in_schema=False, dependencies=Web)
+def import_file(file: UploadFile):
+    db.DATA_DIR.mkdir(parents=True, exist_ok=True)
+    fd, name = tempfile.mkstemp(prefix="import-", dir=db.DATA_DIR)
+    path = Path(name)
+    try:
+        with os.fdopen(fd, "wb") as out:
+            while chunk := file.file.read(1 << 20):
+                out.write(chunk)
+        importers.from_file(path, file.filename or "upload")
+    except BaseException:
+        path.unlink(missing_ok=True)
+        raise
+    return {"ok": True}
+
+
+@app.post("/api/import/listenbrainz", include_in_schema=False, dependencies=Web)
+def import_listenbrainz(body: RemoteImport):
+    importers.from_listenbrainz(body.user.strip(), (body.key or "").strip() or None)
+    return {"ok": True}
+
+
+@app.post("/api/import/lastfm", include_in_schema=False, dependencies=Web)
+def import_lastfm(body: RemoteImport):
+    if not (body.key or "").strip():
+        raise HTTPException(400, "Enter your Last.fm API key.")
+    importers.from_lastfm(body.user.strip(), body.key.strip())
+    return {"ok": True}
+
+
+@app.post("/api/import/simkl/start", include_in_schema=False, dependencies=Web)
+def import_simkl(body: SimklStart):
+    cid = body.client_id.strip()
+    if not cid:
+        raise HTTPException(400, "Enter your Simkl client ID.")
+    return importers.simkl_begin(cid)
+
+
+@app.post("/api/import/simkl/check", include_in_schema=False, dependencies=Web)
+def import_simkl_check():
+    return {"signed_in": importers.simkl_check()}
+
+
+# ---------- ListenBrainz-compatible ----------
+
+@app.get("/1/validate-token", tags=["ListenBrainz-compatible"])
+def lb_validate(request: Request):
+    name = auth.token_owner(request.headers.get("authorization"))
+    if not name:
+        return {"code": 200, "message": "Token invalid.", "valid": False}
+    return {"code": 200, "message": "Token valid.", "valid": True, "user_name": "everplayed"}
+
+
+@app.post("/1/submit-listens", tags=["ListenBrainz-compatible"])
+def lb_submit(body: dict[str, Any], who: str = Depends(user)):
+    """What ListenBrainz scrobblers send. "Playing now" is accepted and ignored."""
+    if body.get("listen_type") == "playing_now":
+        return {"status": "ok"}
+    if body.get("listen_type") not in ("single", "import") or not isinstance(body.get("payload"), list):
+        raise HTTPException(400, "Invalid listen_type or payload.")
+    try:
+        reports = [importers.listenbrainz_row(x) for x in body["payload"]]
+    except (AttributeError, TypeError, ValueError):
+        raise HTTPException(400, "Invalid payload.") from None
+    if not all(reports) or any(ingest.problem(r[1]) for r in reports):
+        raise HTTPException(400, "Each listen needs listened_at, artist_name and track_name.")
+    with db.write() as con:
+        for _, r in reports:
+            ingest.add(con, f"app:{who}", r)
+    return {"status": "ok"}
+
+
+@app.get("/1/user/{name}/listens", dependencies=App, tags=["ListenBrainz-compatible"])
+def lb_listens(name: str, count: int = Query(25, ge=1, le=1000), max_ts: int | None = None, min_ts: int | None = None):
+    with db.read() as con:
+        plays = stats.history(con, count, kind="music", start=min_ts and min_ts + 1, end=max_ts)["plays"]
+    return {"payload": {"count": len(plays), "user_id": name, "listens": [
+        {"listened_at": p["played_at"], "user_name": name, "track_metadata": {
+            "artist_name": p["artist"], "track_name": p["title"], "release_name": p["album"],
+            "additional_info": {"duration_ms": p["duration_ms"]}}} for p in plays]}}
+
+
+@app.get("/1/user/{name}/listen-count", dependencies=App, tags=["ListenBrainz-compatible"])
+def lb_count(name: str):
+    with db.read() as con:
+        return {"payload": {"count": stats.totals(con, kind="music")["plays"]}}
+
+
+# ---------- page ----------
+
+@app.get("/health", include_in_schema=False)
+def health():
+    with db.read() as con:
+        con.execute("SELECT 1 FROM plays LIMIT 1").fetchone()
+    return {"ok": True}
+
+
+@app.get("/", include_in_schema=False)
+@app.get("/spotify/callback", include_in_schema=False)  # the page itself completes the sign-in
+def page():
+    return FileResponse(STATIC / "index.html", headers={"Cache-Control": "no-cache"})
+
+
+app.mount("/static", StaticFiles(directory=STATIC), name="static")

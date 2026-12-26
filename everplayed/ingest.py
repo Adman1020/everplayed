@@ -1,0 +1,223 @@
+"""Turns reports of plays from any source into one clean history.
+
+A "report" is a dict:
+  kind       track | movie | episode
+  title      track, movie or episode title
+  played_at  Unix seconds (when it started, if the source knows)
+  source_id  stable ID within the source, so re-importing never duplicates
+  artist, album                         (tracks)
+  show, season, episode, show_ids       (episodes)
+  year, duration_ms, image, show_image, ids, raw   (optional)
+"""
+import json
+import re
+import time
+import unicodedata
+import zlib
+
+from . import db
+
+# How far apart two services may put the same play and still be counted once. Services disagree about whether a
+# play's time is its start or its end, and films are often ticked off hours later.
+WINDOW = {"track": 10 * 60, "movie": 12 * 3600, "episode": 12 * 3600}
+# Two reports this close from one service can't be two plays, so the service has a duplicate of its own.
+ECHO = {"track": 25, "movie": 15 * 60, "episode": 5 * 60}
+
+_NOISE = re.compile(
+    r"\s*[\(\[](?:feat|ft|featuring|with)\b\.?[^\)\]]*[\)\]]"
+    r"|\s+(?:feat|ft|featuring)\.?\s.*$"
+    r"|\s*[\(\[](?:\d{4}\s+)?(?:digital\s+)?remaster(?:ed)?(?:\s+\d{4})?(?:\s+version)?[\)\]]"
+    r"|\s+-\s+(?:\d{4}\s+)?(?:digital\s+)?remaster(?:ed)?(?:\s+\d{4})?(?:\s+version)?$", re.I)
+
+
+def norm(text) -> str:
+    raw = (text or "").strip().casefold()
+    flat = "".join(c for c in unicodedata.normalize("NFKD", raw) if not unicodedata.combining(c))
+    flat = re.sub(r"[^\w]+", " ", flat.replace("&", " and ").replace("'", "").replace("\u2019", "")).strip()
+    return flat or raw  # "!!!" is a real band
+
+
+def norm_title(text) -> str:
+    return norm(_NOISE.sub("", text or "") or text)
+
+
+def norm_artist(text) -> str:
+    return norm(re.sub(r"\s+[\(\[]?(?:feat|ft|featuring)\b\.?\s.*$", "", text or "", flags=re.I) or text)
+
+
+def norm_show(text) -> str:
+    return norm(re.sub(r"\s*\(\d{4}\)\s*$", "", text or ""))
+
+
+def clean_ids(ids) -> dict:
+    return {p: str(v) for p, v in (ids or {}).items() if v not in (None, "", 0, "0")}
+
+
+def _by_ids(con, kind, ids):
+    for provider, value in ids.items():
+        row = con.execute("SELECT ref FROM ids WHERE kind=? AND provider=? AND value=?",
+                          (kind, provider, value)).fetchone()
+        if row:
+            return row[0]
+
+
+def _save_ids(con, kind, ref, ids):
+    con.executemany("INSERT OR IGNORE INTO ids VALUES(?,?,?,?)", [(kind, p, v, ref) for p, v in ids.items()])
+
+
+def _show(con, r):
+    ids = clean_ids(r.get("show_ids"))
+    key = norm_show(r["show"])
+    found = _by_ids(con, "show", ids)
+    if not found:
+        row = con.execute("SELECT id FROM shows WHERE key=?", (key,)).fetchone()
+        found = row and row[0]
+    if not found:
+        found = con.execute("INSERT INTO shows(key,title,year,image) VALUES(?,?,?,?)",
+                            (key, r["show"], r.get("show_year"), r.get("show_image"))).lastrowid
+    elif r.get("show_image"):
+        con.execute("UPDATE shows SET image=? WHERE id=? AND image IS NULL", (r["show_image"], found))
+    _save_ids(con, "show", found, ids)
+    return found
+
+
+def _find_item(con, r):
+    """(item id or None, everything needed to create it)."""
+    kind, ids = r["kind"], clean_ids(r.get("ids"))
+    artist_key = show_id = None
+    if kind == "track":
+        artist_key = norm_artist(r["artist"])
+        key = f"{artist_key}|{norm_title(r['title'])}"
+    elif kind == "episode":
+        show_id = _show(con, r)
+        if r.get("season") is not None and r.get("episode") is not None:
+            key = f"{show_id}|{int(r['season'])}|{int(r['episode'])}"
+        else:
+            key = f"{show_id}|{norm(r['title'])}"
+    else:
+        key = f"{norm(r['title'])}|{r.get('year') or ''}"
+
+    # Track IDs differ per release of the same song, so names decide there.
+    found = _by_ids(con, kind, ids) if kind != "track" else None
+    if not found:
+        row = con.execute("SELECT id FROM items WHERE kind=? AND key=?", (kind, key)).fetchone()
+        found = row and row[0]
+    if not found and kind == "movie" and not r.get("year"):
+        rows = con.execute("SELECT id FROM items WHERE kind='movie' AND key GLOB ? LIMIT 2",
+                           (re.sub(r"([*?\[])", r"[\1]", norm(r["title"])) + "|*",)).fetchall()
+        found = rows[0][0] if len(rows) == 1 else None
+    return found, (key, artist_key, show_id)
+
+
+def _new_item(con, r, key, artist_key, show_id):
+    return con.execute(
+        "INSERT INTO items(kind,key,title,artist,artist_key,show_id,season,episode,year,duration_ms,image)"
+        " VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+        (r["kind"], key, r["title"], r.get("artist"), artist_key, show_id, r.get("season"), r.get("episode"),
+         r.get("year"), r.get("duration_ms"), r.get("image"))).lastrowid
+
+
+def _starts(a, b):
+    """One name is the other plus more words: "queen" and "queen david bowie"."""
+    return a == b or a.startswith(b + " ") or b.startswith(a + " ")
+
+
+def _alike(r, key, show_id, other):
+    """Different spellings of what is probably the same thing, given that it was played at the same time."""
+    if r["kind"] == "track":
+        artist, title = key.rsplit("|", 1)
+        artist2, title2 = other["key"].rsplit("|", 1)
+        return title == title2 and _starts(artist, artist2) or artist == artist2 and _starts(title, title2)
+    if r["kind"] == "movie":
+        years = r.get("year"), other["year"]
+        return norm(r["title"]) == norm(other["title"]) and (None in years or abs(years[0] - years[1]) <= 1)
+    # The same show numbered differently, as happens with anime and specials.
+    return show_id == other["show_id"] and norm(r["title"]) == norm(other["title"]) \
+        and not re.fullmatch(r"episode \d+", norm(r["title"]))
+
+
+def problem(r):
+    """Why a report can't be stored, or None."""
+    if r.get("kind") not in WINDOW:
+        return "kind must be track, movie or episode"
+    if not str(r.get("title") or "").strip():
+        return "title is required"
+    if r["kind"] == "track" and not str(r.get("artist") or "").strip():
+        return "artist is required for a track"
+    if r["kind"] == "episode" and not str(r.get("show") or "").strip():
+        return "show is required for an episode"
+    at = r.get("played_at")
+    # Services use dates around 1970 to mean "don't know when".
+    if not isinstance(at, int) or at < 315532800:
+        return "no usable play date"
+    if at > time.time() + 86400:
+        return "played_at is in the future"
+
+
+def _match(con, source, r, item, key, show_id):
+    """The stored play this report describes, or None. Returns (play id, item id)."""
+    at, kind = r["played_at"], r["kind"]
+    ms = r.get("duration_ms") or 0
+    if item:
+        ms = max(ms, con.execute("SELECT duration_ms FROM items WHERE id=?", (item,)).fetchone()[0] or 0)
+    # Start of one report against end of the other is a whole track apart.
+    window = max(WINDOW[kind], min(ms // 1000, 6 * 3600) + 120)
+
+    # CROSS JOIN and the + signs make SQLite start from the few plays around this time; it guesses badly here.
+    # Each source accounts for a play once, so plays this source already reported are taken. That keeps a song on
+    # repeat as separate plays. Taking the earliest free one pairs repeats in order, which leaves the fewest over.
+    # Distances count from any report of the play, so three services needn't all agree with the first.
+    near = """ EXISTS(SELECT 1 FROM events e WHERE e.play_id=p.id AND e.played_at BETWEEN :low AND :high)
+      AND NOT EXISTS(SELECT 1 FROM events e WHERE e.play_id=p.id AND e.source=:source)"""
+    args = {"item": item, "kind": kind, "source": source, "low": at - window, "high": at + window,
+            "low2": at - 2 * window, "high2": at + 2 * window, "echo": ECHO[kind], "at": at}
+    if item:
+        row = con.execute("SELECT p.id FROM plays p CROSS JOIN events e ON e.play_id=p.id WHERE p.item_id=:item"
+                          " AND p.played_at BETWEEN :low2 AND :high2 AND +e.source=:source AND ABS(e.played_at-:at)<=:echo LIMIT 1", args).fetchone()
+        row = row or con.execute(f"SELECT p.id FROM plays p WHERE p.item_id=:item AND p.played_at BETWEEN :low2 AND :high2"
+                                 f" AND {near} ORDER BY p.played_at LIMIT 1", args).fetchone()
+        if row:
+            return row[0], item
+    for other in con.execute(f"SELECT p.id AS play, i.* FROM plays p CROSS JOIN items i ON i.id=p.item_id WHERE +i.kind=:kind"
+                             f" AND p.played_at BETWEEN :low2 AND :high2 AND {near} ORDER BY p.played_at", args):
+        if other["id"] != item and _alike(r, key, show_id, other):
+            return other["play"], other["id"]
+    return None, item
+
+
+def add(con, source, r) -> str:
+    """Store one report. Returns 'new', 'merged' (that play was already there) or 'known' (this very report was)."""
+    if con.execute("SELECT 1 FROM events WHERE source=? AND source_id=?", (source, r["source_id"])).fetchone():
+        return "known"
+    found, (key, artist_key, show_id) = _find_item(con, r)
+    play, item = _match(con, source, r, found, key, show_id)
+    matched = play is not None
+    if not item:
+        item = _new_item(con, r, key, artist_key, show_id)
+    elif r.get("image") or r.get("duration_ms"):
+        con.execute("UPDATE items SET image=COALESCE(image,?), duration_ms=COALESCE(duration_ms,?) WHERE id=?",
+                    (r.get("image"), r.get("duration_ms"), item))
+    _save_ids(con, r["kind"], item, clean_ids(r.get("ids")))
+    at, album = r["played_at"], r.get("album") or None
+    if matched:
+        con.execute("UPDATE plays SET album=COALESCE(album,?) WHERE id=?", (album, play))
+    else:
+        play = con.execute("INSERT INTO plays(item_id,played_at,album,source) VALUES(?,?,?,?)",
+                           (item, at, album, source)).lastrowid
+    raw = zlib.compress(json.dumps(r.get("raw") or {}, ensure_ascii=False).encode())
+    con.execute("INSERT INTO events(source,source_id,play_id,played_at,received_at,raw) VALUES(?,?,?,?,?,?)",
+                (source, r["source_id"], play, at, int(time.time()), raw))
+    return "merged" if matched else "new"
+
+
+def add_many(source, reports, progress=None, batch=500) -> dict:
+    counts = {"new": 0, "merged": 0, "known": 0, "skipped": 0}
+    # Oldest first, so repeats of a song pair up in order across services.
+    reports = sorted(reports, key=lambda r: r.get("played_at") or 0)
+    for start in range(0, len(reports), batch):
+        with db.write() as con:
+            for r in reports[start:start + batch]:
+                counts["skipped" if problem(r) else add(con, source, r)] += 1
+        if progress:
+            progress(min(start + batch, len(reports)), len(reports))
+    return counts

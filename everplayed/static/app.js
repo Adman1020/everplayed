@@ -1,0 +1,429 @@
+// Everplayed's page. Plain JavaScript, no build step.
+const page = document.getElementById("page"), header = document.querySelector("header"), tip = document.getElementById("tip");
+
+// ---- small helpers ----
+class Safe extends String {}
+const esc = v => String(v ?? "").replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+const put = v => Array.isArray(v) ? v.map(put).join("") : v instanceof Safe ? v : v === false ? "" : esc(v);
+/** Template whose values are escaped unless they are html`` themselves. */
+const html = (parts, ...values) => new Safe(parts.reduce((out, p, i) => out + put(values[i - 1]) + p));
+const link = (path, params = {}) => {
+  const q = new URLSearchParams(Object.entries(params).filter(([, v]) => v !== "" && v != null));
+  return "#/" + path + (q.size ? "?" + q : "");
+};
+
+async function api(path, options = {}) {
+  if (options.body && !(options.body instanceof FormData)) {
+    options.body = JSON.stringify(options.body);
+    options.headers = { "Content-Type": "application/json" };
+  }
+  let r;
+  try { r = await fetch("/api/" + path, options); } catch { throw new Error("Can't reach Everplayed. Is it running?"); }
+  const data = await r.json().catch(() => ({}));
+  if (r.status === 401 && !["login", "session"].includes(path)) { door(); throw new Error("Sign in first."); }
+  if (!r.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Check what you entered and try again.");
+  return data;
+}
+const post = (path, body) => api(path, { method: "POST", body });
+const get = (path, params = {}) => api(path + link("", params).slice(2));
+
+const num = n => Number(n).toLocaleString();
+const count = (n, one, many = one + "s") => `${num(n)} ${n === 1 ? one : many}`;
+const date = (s, o = { day: "numeric", month: "short", year: "numeric" }) => new Date(s * 1000).toLocaleDateString(undefined, o);
+const clock = s => new Date(s * 1000).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+const moment = s => `${date(s)}, ${clock(s)}`;
+const dayName = s => {
+  const d = new Date(s * 1000).toDateString(), now = new Date();
+  if (d === now.toDateString()) return "Today";
+  if (d === new Date(now - 864e5).toDateString()) return "Yesterday";
+  return date(s, { weekday: "long", day: "numeric", month: "long", year: "numeric" });
+};
+const ep = p => p.season == null || p.episode == null ? "" : `S${p.season} E${p.episode}`;
+
+const art = (image, name, tall) => html`<div class="art ${tall ? "tall" : ""}" aria-hidden="true">${
+  image ? html`<img src="${image}" alt="" loading="lazy">` : [...(name || "?")][0].toUpperCase()}</div>`;
+// A picture that won't load falls back to a plain tile.
+page.addEventListener("error", e => { if (e.target.tagName === "IMG") e.target.remove(); }, true);
+
+const seg = (items, current, href, label) => html`<div class="seg" role="group" aria-label="${label}">${items.map(([id, text]) =>
+  html`<a href="${href(id)}" ${id === current ? new Safe('aria-current="true"') : ""}>${text}</a>`)}</div>`;
+
+// ---- pieces ----
+function playRow(p, { showDate = false, artist = true } = {}) {
+  const [name, line] = p.kind === "track"
+    ? [html`<a href="${link("item", { id: p.item_id })}">${p.title}</a>`,
+       html`${artist ? html`<a href="${link("artist", { name: p.artist })}">${p.artist}</a>` : p.album}`]
+    : p.kind === "movie" ? [html`<a href="${link("item", { id: p.item_id })}">${p.title}</a>`, html`${p.year || "Film"}`]
+    : [html`<a href="${link("show", { id: p.show_id })}">${p.show}</a>`,
+       html`<a href="${link("item", { id: p.item_id })}">${[ep(p), p.title].filter(Boolean).join(" · ")}</a>`];
+  return html`<li>${art(p.image, p.kind === "episode" ? p.show : p.title, p.kind !== "track")}
+    <div class="what"><span>${name}</span><span class="soft small">${line}</span></div>
+    <time datetime="${new Date(p.played_at * 1000).toISOString()}">${showDate ? moment(p.played_at) : clock(p.played_at)}</time>
+    <button data-remove="${p.id}" aria-label="Remove this play of ${p.title}" title="Remove this play">✕</button></li>`;
+}
+
+/** Fills `box` with plays, page by page. */
+async function playList(box, params, { days = true, limit = 50, ...row } = {}) {
+  let before = null, last = null;
+  box.innerHTML = html`<div></div><button class="more" hidden>Show more</button>`;
+  const [list, more] = box.children;
+  const load = async () => {
+    more.disabled = true;
+    const got = await get("history", { ...params, limit, before });
+    let out = "", open = false;
+    for (const p of got.plays) {
+      const day = days ? dayName(p.played_at) : "";
+      if (!open || day !== last) {
+        out += (open ? "</ul>" : "") + (days && day !== last ? html`<h2 class="day">${day}</h2>` : "") + `<ul class="plays">`;
+        open = true; last = day;
+      }
+      out += playRow(p, { showDate: !days, ...row });
+    }
+    list.insertAdjacentHTML("beforeend", out + (open ? "</ul>" : ""));
+    before = got.next;
+    more.hidden = !before; more.disabled = false;
+    return got.plays.length;
+  };
+  more.onclick = () => load().catch(fail);
+  return load();
+}
+page.addEventListener("click", async e => {
+  const b = e.target.closest("[data-remove]");
+  if (!b || !confirm("Remove this play from your history?")) return;
+  try { await api("plays/" + b.dataset.remove, { method: "DELETE" }); b.closest("li").remove(); } catch (err) { alert(err.message); }
+});
+
+const RANK = {
+  artist: { label: "Artists", href: r => link("artist", { name: r.name }), sub: () => "" },
+  album: { label: "Albums", href: r => link("album", { name: r.name, artist: r.artist }), sub: r => r.artist },
+  track: { label: "Tracks", href: r => link("item", { id: r.item_id }), sub: r => r.artist },
+  movie: { label: "Films", href: r => link("item", { id: r.item_id }), sub: r => r.year || "" },
+  show: { label: "TV shows", href: r => link("show", { id: r.show_id }), sub: () => "" },
+};
+function ranking(rows, by) {
+  if (!rows.length) return html`<p class="soft">Nothing here for this period.</p>`;
+  const most = rows[0].plays, k = RANK[by];
+  return html`<ol class="rank">${rows.map((r, i) => html`<li><span class="n">${i + 1}</span>${art(r.image, r.name, by === "movie" || by === "show")}
+    <div class="what"><a href="${k.href(r)}">${r.name}</a><span class="soft small">${k.sub(r)}</span></div>
+    <div class="meter" title="${count(r.plays, "play")}"><span><i style="width:${(r.plays / most * 100).toFixed(1)}%"></i></span>${num(r.plays)}</div></li>`)}</ol>`;
+}
+
+const pointName = (d, long) => {
+  const [y, m, day] = d.split("-").map(Number), t = new Date(y, (m || 1) - 1, day || 1);
+  return !m ? d : t.toLocaleDateString(undefined, day ? { day: "numeric", month: "short", ...(long && { year: "numeric" }) }
+    : { month: "short", year: "numeric" });
+};
+/** Columns of plays over time: hover or tab for values, table underneath. */
+function chart(box, points) {
+  if (!points.length) { box.innerHTML = html`<p class="soft">No plays in this period.</p>`; return; }
+  box.innerHTML = html`<div class="chart"></div><details><summary>Show as a table</summary><div class="scroll"><table>
+    <thead><tr><th>When</th><th>Plays</th></tr></thead><tbody>${[...points].reverse().map(p =>
+      html`<tr><td>${pointName(p.date, true)}</td><td>${num(p.plays)}</td></tr>`)}</tbody></table></div></details>`;
+  const plot = box.firstElementChild, H = 210, top = 10, foot = 24;
+  const max = Math.max(...points.map(p => p.plays), 1);
+  const unit = 10 ** Math.floor(Math.log10(max)), step = Math.max(1, [0.25, 0.5, 1, 2.5].map(s => s * unit).find(s => max / s <= 4 && s % 1 === 0) || Math.ceil(max / 4));
+  const ceil = Math.ceil(max / step) * step, y = v => top + (H - top - foot) * (1 - v / ceil);
+  const draw = () => {
+    const W = plot.clientWidth;
+    if (!W) return;
+    const left = 12 + String(num(ceil)).length * 7, slot = (W - left) / points.length;
+    const w = Math.min(24, Math.max(1, slot - 2)), r = Math.min(4, w / 2);
+    let out = "";
+    for (let v = 0; v <= ceil; v += step)
+      out += `<line class="grid" x1="${left}" x2="${W}" y1="${y(v)}" y2="${y(v)}"/><text x="${left - 8}" y="${y(v) + 4}" text-anchor="end">${num(v)}</text>`;
+    const every = Math.ceil(76 / slot);
+    points.forEach((p, i) => {
+      const x = left + i * slot + (slot - w) / 2, h = y(0) - y(p.plays), c = Math.min(r, h), name = pointName(p.date, true);
+      out += `<g tabindex="0" role="img" aria-label="${esc(name)}: ${count(p.plays, "play")}" data-tip="${esc(name)}: ${count(p.plays, "play")}">
+        <rect class="hit" x="${left + i * slot}" y="${top}" width="${slot}" height="${H - top - foot}"/>
+        ${h ? `<path class="col" d="M${x} ${y(0)}v${-(h - c)}q0 ${-c} ${c} ${-c}h${w - 2 * c}q${c} 0 ${c} ${c}v${h - c}z"/>` : ""}</g>`;
+      if (i % every === 0 && left + i * slot + 60 <= W)
+        out += `<text x="${left + i * slot}" y="${H - 6}">${esc(pointName(p.date))}</text>`;
+    });
+    plot.innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="group" aria-label="Plays over time">${out}</svg>`;
+  };
+  draw();
+  new ResizeObserver(draw).observe(plot);
+}
+const showTip = e => {
+  const g = e.target.closest?.("[data-tip]");
+  tip.hidden = !g;
+  if (!g) return;
+  tip.textContent = g.dataset.tip;
+  const b = g.getBoundingClientRect(), w = tip.offsetWidth;
+  tip.style.left = Math.max(8, Math.min(innerWidth - w - 8, b.left + b.width / 2 - w / 2)) + "px";
+  tip.style.top = Math.max(8, b.top - 30) + "px";
+};
+for (const t of ["pointerover", "pointerdown", "focusin"]) document.addEventListener(t, showTip);
+addEventListener("scroll", () => { tip.hidden = true; }, { passive: true });
+
+const PERIODS = [["", "All time"], ["7", "Last 7 days"], ["30", "Last 30 days"], ["365", "Last 12 months"]];
+const thisYear = new Date().getFullYear();
+/** Period menu value to API dates. */
+const span = v => !v ? {} : v.length === 4 ? { from: `${v}-01-01`, to: `${v}-12-31` }
+  : { from: Math.floor(new Date().setHours(0, 0, 0, 0) / 1000) - (v - 1) * 86400 };
+const periodMenu = (value, first) => {
+  const years = [];
+  for (let y = thisYear; y >= (first ? new Date(first * 1000).getFullYear() : thisYear); y--) years.push([String(y), String(y)]);
+  return html`<select id="period" aria-label="Period">${[...PERIODS, ...years].map(([v, t]) =>
+    html`<option value="${v}" ${v === value ? new Safe("selected") : ""}>${t}</option>`)}</select>`;
+};
+
+/** Page for one artist, album, show, film or track. */
+async function thing({ title, sub, image, tall, filter, noun, lists, row }, q) {
+  const [all, now] = await Promise.all([get("totals", filter), get("totals", { ...filter, ...span(q.period) })]);
+  if (!all.plays) { page.innerHTML = html`<h1>${title}</h1><p class="soft">You have no plays of this.</p>`; return; }
+  page.innerHTML = html`<div class="hero">${art(image, title, tall)}<div><h1>${title}</h1><p class="soft">${sub}</p></div></div>
+    <dl class="facts"><div><dt>${noun[1]}</dt><dd>${num(all.plays)}</dd></div>
+      <div><dt>First ${noun[0]}</dt><dd>${date(all.first)}</dd></div><div><dt>Last ${noun[0]}</dt><dd>${date(all.last)}</dd></div></dl>
+    <div class="bar"><h2 style="margin:0;flex:1">Over time</h2>${periodMenu(q.period || "", all.first)}</div>
+    <div id="chart"></div><div class="two" id="lists"></div><h2>${count(now.plays, "play")}</h2><div id="plays"></div>`;
+  document.getElementById("period").onchange = e => { location.hash = link(q.path, { ...q, path: "", period: e.target.value }); };
+  const when = { ...filter, ...span(q.period) };
+  chart(document.getElementById("chart"), (await get("timeline", when)).points);
+  document.getElementById("lists").innerHTML = html`${await Promise.all((lists || []).map(async by =>
+    html`<section><h2>${RANK[by].label}</h2>${ranking((await get("top/" + by, { ...when, limit: 10 })).filter(r => r.name), by)}</section>`))}`;
+  await playList(document.getElementById("plays"), when, { days: false, limit: 25, ...row });
+}
+
+// ---- pages ----
+const pages = {
+  async ""(q) {
+    const [t, s] = await Promise.all([get("totals"), get("status")]);
+    if (!t.plays && !s.spotify.connected && !s.plex.connected) {
+      page.innerHTML = html`<div class="hero"><div><h1>Nothing recorded yet</h1><p class="soft">Connect Spotify or Plex and your plays will appear here by themselves. You can also bring in your older history.</p>
+        <a class="button" href="#/settings">Connect Spotify or Plex</a></div></div>`;
+      return;
+    }
+    page.innerHTML = html`${notices(s)}<div class="bar">${seg([["", "All"], ["music", "Music"], ["movie", "Films"], ["tv", "TV"]], q.type || "",
+      type => link("", { type }), "Type")}</div>
+      <dl class="facts"><div><dt>Tracks played</dt><dd>${num(t.music)}</dd></div><div><dt>Films watched</dt><dd>${num(t.movie)}</dd></div>
+      <div><dt>Episodes watched</dt><dd>${num(t.tv)}</dd></div>${t.first && html`<div><dt>Since</dt><dd>${date(t.first)}</dd></div>`}</dl><div id="plays"></div>`;
+    const box = document.getElementById("plays");
+    if (!await playList(box, { type: q.type })) box.innerHTML = html`<p class="soft">No plays yet. New ones appear a few minutes after you finish them.</p>`;
+  },
+
+  async top(q, by = "artist") {
+    if (!RANK[by]) by = "artist";
+    const t = await get("totals"), rows = await get("top/" + by, { ...span(q.period), limit: q.limit || 50 });
+    page.innerHTML = html`<div class="bar">${seg(Object.entries(RANK).map(([k, v]) => [k, v.label]), by,
+      k => link("top/" + k, { period: q.period }), "What to rank")}${periodMenu(q.period || "", t.first)}</div>${ranking(rows, by)}
+      ${rows.length >= (q.limit || 50) && rows.length < 500 && html`<p></p><a class="button" href="${link("top/" + by, { period: q.period, limit: 500 })}">Show more</a>`}`;
+    document.getElementById("period").onchange = e => { location.hash = link("top/" + by, { period: e.target.value }); };
+  },
+
+  async artist(q) {
+    const filter = { artist: q.name, type: "music" }, [best] = await get("top/artist", { artist: q.name, limit: 1 });
+    await thing({ title: best?.name || q.name, sub: "Artist", image: best?.image, filter, noun: ["listen", "Listens"],
+      lists: ["track", "album"], row: { artist: false } }, q);
+  },
+  async album(q) {
+    const filter = { album: q.name, artist: q.artist, type: "music" }, [best] = await get("top/album", { album: q.name, artist: q.artist, limit: 1 });
+    await thing({ title: q.name, sub: html`Album by <a href="${link("artist", { name: q.artist })}">${q.artist}</a>`, image: best?.image, filter,
+      noun: ["listen", "Listens"], lists: ["track"], row: { artist: false } }, q);
+  },
+  async show(q) {
+    const filter = { show_id: q.id }, p = (await get("history", { ...filter, limit: 1 })).plays[0];
+    await thing({ title: p?.show || "TV show", sub: "TV show", image: p?.image, tall: true, filter, noun: ["watched", "Episodes watched"] }, q);
+  },
+  async item(q) {
+    const filter = { item_id: q.id }, p = (await get("history", { ...filter, limit: 1 })).plays[0];
+    if (!p) throw new Error("That isn't in your history.");
+    const sub = p.kind === "track" ? html`Track by <a href="${link("artist", { name: p.artist })}">${p.artist}</a>${p.album && html`, from <a href="${link("album", { name: p.album, artist: p.artist })}">${p.album}</a>`}`
+      : p.kind === "movie" ? `Film${p.year ? `, ${p.year}` : ""}` : html`${ep(p)} of <a href="${link("show", { id: p.show_id })}">${p.show}</a>`;
+    await thing({ title: p.title, sub, image: p.image, tall: p.kind !== "track", filter,
+      noun: p.kind === "track" ? ["listen", "Listens"] : ["watched", "Times watched"] }, q);
+  },
+
+  async search(q) {
+    document.querySelector("#find input").value = q.q || "";
+    const found = q.q ? await get("search", { q: q.q }) : {};
+    const hrefs = { artists: RANK.artist, albums: RANK.album, tracks: RANK.track, shows: RANK.show, movies: RANK.movie,
+      episodes: { label: "Episodes", href: r => link("item", { id: r.item_id }), sub: r => `${r.show} ${ep(r)}` } };
+    const groups = Object.entries(found).filter(([, rows]) => rows.length);
+    page.innerHTML = html`<h1>Results for “${q.q}”</h1>${groups.length ? html`<div class="two">${groups.map(([k, rows]) => html`<section><h2>${hrefs[k].label}</h2>
+      <ul class="plays">${rows.map(r => html`<li><div class="what"><a href="${hrefs[k].href(r)}">${r.name}</a><span class="soft small">${hrefs[k].sub(r)}</span></div>
+      <time>${count(r.plays, "play")}, last ${date(r.last)}</time></li>`)}</ul></section>`)}</div>` : html`<p class="soft">Nothing in your history matches that.</p>`}`;
+  },
+
+  settings,
+};
+
+const notices = s => html`${[["spotify", "Spotify"], ["plex", "Plex"]].map(([k, name]) => s[k].connected && (s[k].error
+  ? html`<p class="notice"><strong>${name} isn't being recorded.</strong> ${s[k].error} Since ${moment(s[k].failing_since)}. <a href="#/settings">Open settings</a></p>`
+  : s[k].renew_soon && html`<p class="notice"><strong>Sign in to Spotify again before ${date(s[k].sign_in_ends)}.</strong> Spotify ends every sign-in after 180 days. <a href="#/settings">Open settings</a></p>`))}`;
+
+// ---- settings ----
+let timer;
+async function settings() {
+  const [s, tokens] = await Promise.all([get("status"), get("tokens")]);
+  const sp = s.spotify, px = s.plex, direct = s.redirect_uri.startsWith("https://");
+  const state = c => !c.connected ? "Not connected" : c.error ? html`<span class="bad">Not working</span>` : c.ok_at ? `Recording. Last checked ${moment(c.ok_at)}` : "Connected. First check starting";
+  page.innerHTML = html`<h1>Settings</h1>${notices(s)}
+  <h2>Connections</h2>
+  <section class="card" id="spotify"><div class="state"><h3>Spotify</h3><span class="soft small">${state(sp)}</span></div>
+    <p class="soft">Records the music you play on any device. Podcasts aren't included, because Spotify doesn't share them.${sp.sign_in_ends && ` Sign in again by ${date(sp.sign_in_ends)}.`}</p>
+    ${sp.connected && html`<div class="bar"><button data-check="spotify">Check now</button><button data-off="spotify">Disconnect</button></div>`}
+    <details ${sp.connected ? "" : new Safe("open")}><summary>${sp.connected ? "Sign in again" : "Set up"}</summary>
+    <ol class="steps">
+      <li>In the <a href="https://developer.spotify.com/dashboard" target="_blank" rel="noopener">Spotify developer dashboard</a>, create an app. Any name will do. Choose Web API, and add this redirect URI:<br><code>${s.redirect_uri}</code></li>
+      <li>Copy the app's Client ID here and sign in.</li>
+      ${!direct && html`<li>Spotify then sends you to a page that won't load. That's expected. Copy its whole address and paste it below.</li>`}
+    </ol>
+    <form class="stack" id="sp1"><label>Client ID<input name="client_id" required value="${sp.client_id}" autocomplete="off"></label><button class="go">Sign in to Spotify</button></form>
+    ${!direct && html`<p></p><form class="stack" id="sp2"><label>Address of the page that didn't load<input name="url" required placeholder="http://127.0.0.1:8484/spotify/callback?code=…" autocomplete="off"></label><button>Finish signing in</button></form>`}
+    </details></section>
+  <section class="card" id="plex"><div class="state"><h3>Plex</h3><span class="soft small">${state(px)}</span></div>
+    <p class="soft">Records music, films and TV from a Plex server you own, including plays from before today that the server remembers.</p>
+    <div class="bar">${px.connected && html`<button data-check="plex">Check now</button>`}<button id="plexin" class="${px.signed_in ? "" : "go"}">${px.signed_in ? "Sign in again" : "Sign in to Plex"}</button>${px.signed_in && html`<button data-off="plex">Disconnect</button>`}</div>
+    <div id="plexmore"></div></section>
+  <h2>Alerts</h2>
+  <section class="card" id="alerts"><div class="state"><h3>Tell me if recording stops</h3><span class="soft small">${s.alerts.error ? html`<span class="bad">${s.alerts.error}</span>` : s.alerts.kind ? `On, using ${{ ntfy: "ntfy", discord: "Discord", webhook: "a webhook" }[s.alerts.kind]}` : "Off"}</span></div>
+    <p class="soft">You get a message when Spotify or Plex has failed for 30 minutes, straight away if a sign-in ends, and again when it recovers. You're also reminded before your Spotify sign-in runs out.</p>
+    ${s.alerts.kind && html`<div class="bar"><button id="noalerts">Turn off</button></div>`}
+    <details ${s.alerts.kind ? "" : new Safe("open")}><summary>${s.alerts.kind ? "Change" : "Set up"}</summary>
+    <form class="stack" id="alertform"><label>Send to<select name="kind"><option value="ntfy">ntfy (phone app)</option><option value="discord">Discord</option><option value="webhook">Home Assistant or another webhook</option></select></label>
+      <label>Address<input name="url" type="url" required autocomplete="off" placeholder="https://ntfy.sh/a-topic-name-nobody-would-guess"></label>
+      <label id="ntfytoken">Access token, if your ntfy server needs one<input name="token" type="password" autocomplete="off"></label><button>Send a test and turn on</button></form></details></section>
+  <h2>Bring in older history</h2>
+  <p class="soft">Import as many as you like, in any order. The same play from two services is counted once, and importing again adds only what's new.</p>
+  <div id="job"></div>
+  <section class="card"><h3>From a file</h3><p class="soft">Choose a ZIP, JSON or CSV file. These work:</p>
+    <ul class="steps soft"><li>Spotify: “Extended streaming history” from your account's privacy page. It can take up to 30 days to arrive.</li><li>Trakt: Settings, Data, Export.</li><li>ListenBrainz: Settings, Export data.</li><li>Last.fm: a CSV made by an export tool.</li></ul>
+    <form class="stack" id="file"><label>File<input type="file" name="file" required accept=".zip,.json,.jsonl,.csv"></label><button>Import file</button></form></section>
+  <section class="card"><h3>From ListenBrainz</h3><form class="stack" id="lb"><label>Username<input name="user" required autocomplete="off"></label><button>Import</button></form></section>
+  <section class="card"><h3>From Last.fm</h3><p class="soft">Needs an API key. Since December 2026 Last.fm may only let Pro accounts read history this way. If yours is refused, use a CSV file.</p>
+    <form class="stack" id="fm"><label>Username<input name="user" required autocomplete="off"></label><label>API key<input name="key" required autocomplete="off"></label><button>Import</button></form></section>
+  <section class="card"><h3>From Simkl</h3><p class="soft">Create an app in <a href="https://simkl.com/settings/developer/" target="_blank" rel="noopener">Simkl's developer settings</a> and enter its client ID.</p>
+    <form class="stack" id="simkl"><label>Client ID<input name="client_id" required autocomplete="off"></label><button>Sign in and import</button></form><div id="simklcode"></div></section>
+  <h2>Other apps</h2>
+  <section class="card"><p class="soft">Give each app its own token to read your history or send plays. Apps that let you set a ListenBrainz server can use <code>${location.origin}</code> with a token. <a href="/docs" target="_blank">API reference</a></p>
+    ${tokens.length > 0 && html`<table><thead><tr><th>App</th><th>Last used</th><th></th></tr></thead><tbody>${tokens.map(t => html`<tr><td>${t.name}</td><td>${t.last_used ? date(t.last_used) : "Never"}</td><td><button data-token="${t.id}">Delete</button></td></tr>`)}</tbody></table><p></p>`}
+    <form class="stack" id="token"><label>App name<input name="name" required maxlength="60" autocomplete="off"></label><button>Create token</button></form><div id="newtoken"></div></section>
+  <h2>Your data</h2>
+  <section class="card"><p class="soft">Everything is in one database file. A copy is made every night and the last 14 are kept in the <code>backups</code> folder.${s.last_backup && ` Last backup: ${s.last_backup}.`}</p>
+    <div class="bar"><a class="button" href="/api/export?format=csv">Download as CSV</a><a class="button" href="/api/export?format=json">Download as JSON</a></div></section>
+  <section class="card"><h3>Password</h3><form class="stack" id="pw"><label>Current password<input type="password" name="current" required autocomplete="current-password"></label><label>New password<input type="password" name="password" required minlength="8" autocomplete="new-password"></label><button>Change password</button></form>
+    <div class="bar"><button id="out">Sign out</button></div></section>
+  ${s.log.length > 0 && html`<h2>Activity</h2><div class="card scroll"><table><tbody>${s.log.map(l => html`<tr><td class="soft">${moment(l.at)}</td><td>${l.source}</td><td>${l.message}</td></tr>`)}</tbody></table></div>`}`;
+
+  const el = id => document.getElementById(id);
+  const form = (id, work) => { const f = el(id); if (f) f.onsubmit = e => { e.preventDefault(); act(f.querySelector("button"), () => work(Object.fromEntries(new FormData(f)), f)); }; };
+  form("sp1", async v => {
+    const tab = direct ? null : open("", "_blank");
+    try { const { url } = await post("spotify/start", v); if (tab) tab.location = url; else location.href = url; } catch (e) { tab?.close(); throw e; }
+  });
+  form("sp2", async v => { await post("spotify/finish", v); settings(); });
+  form("file", async (_, f) => { await post("import/file", new FormData(f)); f.reset(); watch(); });
+  form("alertform", async v => { await post("alerts", v); settings(); });
+  el("alertform").kind.onchange = e => {
+    const k = e.target.value;
+    el("ntfytoken").hidden = k !== "ntfy";
+    el("alertform").url.placeholder = { ntfy: "https://ntfy.sh/a-topic-name-nobody-would-guess", discord: "https://discord.com/api/webhooks/…", webhook: "http://192.168.1.10:8123/api/webhook/everplayed" }[k];
+  };
+  if (el("noalerts")) el("noalerts").onclick = e => act(e.target, async () => { await api("alerts", { method: "DELETE" }); settings(); });
+  form("lb", async v => { await post("import/listenbrainz", v); watch(); });
+  form("fm", async v => { await post("import/lastfm", v); watch(); });
+  form("simkl", async v => {
+    const got = await post("import/simkl/start", v);
+    el("simklcode").innerHTML = html`<p></p><p>Open <a href="${got.url}" target="_blank" rel="noopener">Simkl</a> and approve the code <code>${got.code}</code>. The import starts by itself.</p>`;
+    wait(5000, async () => (await post("import/simkl/check")).signed_in && (el("simklcode").innerHTML = "", watch(), true));
+  });
+  form("token", async (v, f) => {
+    const { token } = await post("tokens", v);
+    f.reset();
+    el("newtoken").innerHTML = html`<p></p><p>Copy this token now. It won't be shown again.</p><code>${token}</code>`;
+  });
+  form("pw", async (v, f) => { await post("password", v); f.reset(); alert("Password changed."); });
+  el("out").onclick = async () => { await post("logout"); door(); };
+  el("plexin").onclick = e => {
+    const tab = open("", "_blank");
+    act(e.target, async () => {
+      try { const { url } = await post("plex/start"); tab ? tab.location = url : location.href = url; } catch (err) { tab?.close(); throw err; }
+      el("plexmore").innerHTML = html`<p>Waiting for you to approve the sign-in in the Plex tab.</p>`;
+      wait(2500, async () => (await get("plex/pin")).signed_in && (settings(), true));
+    });
+  };
+  for (const b of page.querySelectorAll("[data-check]")) b.onclick = () => act(b, async () => { await post(b.dataset.check + "/check"); settings(); });
+  for (const b of page.querySelectorAll("[data-off]")) b.onclick = () => confirm("Disconnect? New plays stop being recorded. Your history stays.") && act(b, async () => { await api("connections/" + b.dataset.off, { method: "DELETE" }); settings(); });
+  for (const b of page.querySelectorAll("[data-token]")) b.onclick = () => confirm("Delete this token? The app using it will stop working.") && act(b, async () => { await api("tokens/" + b.dataset.token, { method: "DELETE" }); settings(); });
+
+  const job = () => {
+    const j = s.import, box = el("job");
+    if (!box || !j.name) return;
+    box.innerHTML = html`<div class="card" role="status"><h3>${j.running ? "Importing" : j.error ? "Import stopped" : "Import finished"}: ${j.name}</h3>
+      ${j.error && html`<p class="bad">${j.error}</p>`}<p>${count(j.new, "new play")}, ${num(j.merged)} matched to plays you already had, ${num(j.known)} imported before, ${num(j.skipped)} skipped.</p>
+      ${j.skipped > 0 && html`<p class="soft small">Skipped entries had no usable date, were podcasts, or were tracks played for under 30 seconds.</p>`}${j.notes.map(n => html`<p class="small">${n}</p>`)}</div>`;
+  };
+  const watch = () => wait(1200, async () => { s.import = (await get("status")).import; job(); return !s.import.running; });
+  job();
+  if (s.import.running) watch();
+  if (px.signed_in) plexOptions(px, el("plexmore")).catch(e => { el("plexmore").innerHTML = html`<p class="bad">${e.message}</p>`; });
+}
+
+async function plexOptions(px, box) {
+  if (!px.connected) {
+    const servers = await get("plex/servers");
+    box.innerHTML = servers.length ? html`<form class="stack"><label>Server<select name="id">${servers.map(v => html`<option value="${v.id}">${v.name}</option>`)}</select></label>
+      <label>Address, if it can't be found by itself<input name="address" placeholder="http://192.168.1.10:32400"></label><button class="go">Use this server</button></form>`
+      : html`<p>This Plex account doesn't own a server. Only a server's owner can read its play history.</p>`;
+    const f = box.querySelector("form");
+    if (f) f.onsubmit = e => { e.preventDefault(); act(f.querySelector("button"), async () => { await post("plex/server", Object.fromEntries(new FormData(f))); settings(); }); };
+    return;
+  }
+  const people = await get("plex/accounts");
+  box.innerHTML = html`<p class="soft small">Server: ${px.server}</p>${people.length > 1 && html`<label style="justify-items:start">Whose plays to record<select>${people.map(a =>
+    html`<option value="${a.id}" ${a.id === px.account ? new Safe("selected") : ""}>${a.name}</option>`)}</select></label>`}`;
+  const pick = box.querySelector("select");
+  if (pick) pick.onchange = () => act(pick, async () => { await post("plex/account", { id: +pick.value }); await post("plex/check"); settings(); });
+}
+
+/** Run something from a button; problems show under it. */
+async function act(button, work) {
+  button.disabled = true;
+  button.parentElement.querySelector(".oops")?.remove();
+  try { await work(); } catch (e) { button.insertAdjacentHTML("afterend", html`<p class="bad oops" role="alert">${e.message}</p>`); }
+  button.disabled = false;
+}
+/** Repeat until `done` returns true or the page changes. */
+function wait(ms, done) {
+  clearInterval(timer);
+  timer = setInterval(async () => {
+    try { if (await done()) clearInterval(timer); } catch (e) { clearInterval(timer); alert(e.message); }
+  }, ms);
+}
+
+// ---- signing in ----
+async function door() {
+  const s = await api("session").catch(fail);
+  if (!s) return;
+  if (s.signed_in) { header.hidden = false; return route(); }
+  header.hidden = true;
+  page.innerHTML = html`<form class="door stack"><img src="/static/icon.svg" alt="" width="52" height="52"><h1>${s.set_up ? "Everplayed" : "Welcome to Everplayed"}</h1>
+    ${!s.set_up && html`<p class="soft">Choose a password to keep your history private.</p>`}
+    <label>Password<input type="password" name="password" required minlength="${s.set_up ? 1 : 8}" autocomplete="${s.set_up ? "current" : "new"}-password" autofocus></label>
+    <button class="go">${s.set_up ? "Sign in" : "Set password"}</button></form>`;
+  const f = page.querySelector("form");
+  f.onsubmit = e => { e.preventDefault(); act(f.querySelector("button"), async () => { await post(s.set_up ? "login" : "setup", { password: f.password.value }); door(); }); };
+}
+
+const fail = e => { page.innerHTML = html`<div class="card"><h1>Something went wrong</h1><p>${e.message}</p><button>Try again</button></div>`; page.querySelector("button").onclick = route; };
+
+async function route() {
+  clearInterval(timer);
+  tip.hidden = true;
+  if (location.pathname === "/spotify/callback") {
+    const url = location.href;
+    history.replaceState(null, "", "/#/settings");
+    try { await post("spotify/finish", { url }); } catch (e) { alert(e.message); }
+  }
+  const [path, query] = location.hash.replace(/^#\/?/, "").split("?"), [name, arg] = path.split("/");
+  const q = { ...Object.fromEntries(new URLSearchParams(query)), path };
+  for (const a of document.querySelectorAll("nav a")) a.toggleAttribute("aria-current", a.hash.slice(2).split("/")[0] === name);
+  if (name !== "search") document.querySelector("#find input").value = "";
+  scrollTo(0, 0);
+  try { await (pages[name] || pages[""])(q, arg); } catch (e) { if (!header.hidden) fail(e); }
+}
+document.getElementById("find").onsubmit = e => { e.preventDefault(); const q = e.target.q.value.trim(); if (q) location.hash = link("search", { q }); };
+addEventListener("hashchange", () => { if (!header.hidden) route(); });
+door();

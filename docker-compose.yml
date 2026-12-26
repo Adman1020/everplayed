@@ -1,0 +1,20 @@
+# Everplayed on Unraid.
+# Docker tab > Compose (Compose Manager Plus plugin) > Add New Stack > Edit Stack > Compose File: paste this, then Compose Up.
+services:
+  everplayed:
+    image: ghcr.io/adman1020/everplayed:latest
+    container_name: everplayed
+    restart: unless-stopped
+    ports:
+      - "8484:8484"            # change the first number if 8484 is taken
+    volumes:
+      - /mnt/user/appdata/everplayed:/data   # the database and its nightly backups
+    environment:
+      TZ: Europe/London        # your time zone, so days and charts line up
+      PUID: 99                 # Unraid's "nobody" user
+      PGID: 100                # Unraid's "users" group
+      # Only if you reach Everplayed over https (reverse proxy). Spotify sign-in then needs no copy and paste.
+      # PUBLIC_URL: https://everplayed.example.com
+    labels:
+      net.unraid.docker.managed: composeman
+      net.unraid.docker.webui: "http://[IP]:[PORT:8484]/"
