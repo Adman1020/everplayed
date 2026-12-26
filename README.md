@@ -6,7 +6,7 @@
 
 **Your full listening and watching history, on your own server.**
 
-Sign in to Spotify and Plex once. Everything you play is recorded from then on.
+Sign in to Spotify, Plex, Jellyfin or Emby once. Everything you play is recorded from then on.
 
 [![build](https://github.com/Adman1020/everplayed/actions/workflows/build.yml/badge.svg)](https://github.com/Adman1020/everplayed/actions/workflows/build.yml)
 
@@ -20,8 +20,8 @@ Sign in to Spotify and Plex once. Everything you play is recorded from then on.
 Services that track what you play keep moving history and API access behind a subscription. Everplayed keeps yours in
 one file on your own machine, with an open API, so that can't happen to it.
 
-- **Records by itself.** Music from Spotify and Plex, films and TV from Plex. Nothing to install in either, no Plex Pass,
-  and you don't need to own the Plex server.
+- **Records by itself.** Music from Spotify, and music, films and TV from Plex, Jellyfin and Emby. Nothing to install
+  in any of them, no Plex Pass, and you don't need to own the server.
 - **Brings your past with you.** Imports from Spotify, Last.fm, ListenBrainz, Trakt and Simkl.
 - **Counts each play once**, even when several services report it.
 - **Shows it clearly.** Every artist, album, track, film and show has its own page, with plays over time.
@@ -92,6 +92,15 @@ can use both. A play found by both counts once.
 | Limits | Uses an undocumented part of Plex, which could change | If you play something twice between two checks, it counts once |
 
 Account history starts by itself if you don't own a server. Turn on shared servers under **Settings > Plex**.
+
+### Jellyfin and Emby
+
+Enter the server's address, your username and your password. Any user can do this for their own plays. The password is
+used once to sign in and isn't saved. You can connect one of each.
+
+These servers remember only the latest play of each item, so that's what you get from before today. After that, every
+play is recorded, unless you finish the same thing twice between two checks. Some versions count a song as played as
+soon as it starts.
 
 ### Spotify
 
@@ -197,7 +206,7 @@ Set these as environment variables.
 | `TZ` | UTC | Time zone for days and charts |
 | `PUID`, `PGID` | 99, 100 | Who owns the data folder |
 | `PUBLIC_URL` | | Your https address, if you have one |
-| `SPOTIFY_MINUTES`, `PLEX_MINUTES` | 5 | Minutes between checks |
+| `SPOTIFY_MINUTES`, `PLEX_MINUTES`, `JELLYFIN_MINUTES` | 5 | Minutes between checks |
 
 **Updating:** `docker compose pull`, then `docker compose up -d`.
 
@@ -222,4 +231,4 @@ python -m pytest
 
 ---
 
-<sub>Not affiliated with or endorsed by Spotify, Plex, Last.fm, ListenBrainz, Trakt, Simkl, MusicBrainz, Wikimedia or TVmaze.</sub>
+<sub>Not affiliated with or endorsed by Spotify, Plex, Jellyfin, Emby, Last.fm, ListenBrainz, Trakt, Simkl, MusicBrainz, Wikimedia or TVmaze.</sub>

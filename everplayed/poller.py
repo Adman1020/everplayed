@@ -6,13 +6,16 @@ import time
 
 import httpx
 
-from . import db, plex, plexuser, spotify
+from . import db, jellyfin, plex, plexuser, spotify
 
 log = logging.getLogger("everplayed")
 EVERY = {"spotify": int(os.environ.get("SPOTIFY_MINUTES", 5)) * 60, "plex": int(os.environ.get("PLEX_MINUTES", 5)) * 60}
 EVERY["plex_account"] = EVERY["plex_shared"] = EVERY["plex"]
-MODULES = {"spotify": spotify, "plex": plex, "plex_account": plexuser.Account, "plex_shared": plexuser.Shared}
-LABELS = {"spotify": "Spotify", "plex": "Plex", "plex_account": "Plex account history", "plex_shared": "Shared Plex servers"}
+EVERY["jellyfin"] = EVERY["emby"] = int(os.environ.get("JELLYFIN_MINUTES", 5)) * 60
+MODULES = {"spotify": spotify, "plex": plex, "plex_account": plexuser.Account, "plex_shared": plexuser.Shared,
+           "jellyfin": jellyfin.Source("jellyfin"), "emby": jellyfin.Source("emby")}
+LABELS = {"spotify": "Spotify", "plex": "Plex", "plex_account": "Plex account history", "plex_shared": "Shared Plex servers",
+          "jellyfin": "Jellyfin", "emby": "Emby"}
 _locks = {name: threading.Lock() for name in MODULES}
 _next = dict.fromkeys(MODULES, 0.0)
 

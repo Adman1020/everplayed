@@ -1,6 +1,6 @@
 # Everplayed
 
-Self-hosted history of music, films and TV, recorded from Spotify and Plex. See README.md.
+Self-hosted history of music, films and TV, recorded from Spotify, Plex, Jellyfin and Emby. See README.md.
 
 - Work directly on `main`. Every push to `main` runs the tests and publishes `ghcr.io/adman1020/everplayed:latest`,
   which the owner runs on Unraid, so only push what works.

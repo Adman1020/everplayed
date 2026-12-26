@@ -62,7 +62,7 @@ def picture(row, con=None):
         row["image"], row["image_credit"] = got or (None, None)
         return row
     row["image"] = (f"/api/image/{row['item_id']}" if row.get("item_id") else f"/api/image/show/{row['show_id']}") \
-        if image and image.startswith("plex") else image
+        if image and not image.startswith("https://") else image
     return row
 
 
@@ -130,7 +130,7 @@ def top(con, by, limit=20, **f):
                 artwork.saved(con, by, r.get("item_id") or r.get("show_id")) if by in ("movie", "show") else None
         if got:
             r["image"], r["image_credit"] = got
-        elif (r["image"] or "").startswith("plex"):
+        elif r["image"] and not r["image"].startswith("https://"):
             if by in ("artist", "album"):  # the picture may belong to another of the group's tracks
                 owner = con.execute("SELECT id FROM items WHERE image=? LIMIT 1", (r["image"],)).fetchone()
                 r["image"] = f"/api/image/{owner[0] if owner else some_item}"

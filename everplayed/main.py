@@ -17,7 +17,7 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import __version__, alerts, artwork, auth, db, importers, ingest, plex, plexuser, poller, spotify, stats
+from . import __version__, alerts, artwork, auth, db, importers, ingest, jellyfin, plex, plexuser, poller, spotify, stats
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logging.getLogger("httpx").setLevel(logging.WARNING)
@@ -261,7 +261,7 @@ def delete_play(play_id: int):
 def _image(row):
     where, _, path = ((row and row[0]) or "").partition(":")
     kind, _, server = where.partition("@")
-    got = kind == "plex" and plex.image(path, server or None)
+    got = plex.image(path, server or None) if kind == "plex" else jellyfin.image(kind, path) if kind in jellyfin.NAMES else None
     if not got:
         raise HTTPException(404, "No picture.")
     return Response(got[0], media_type=got[1], headers={"Cache-Control": "private, max-age=604800"})
@@ -316,6 +316,8 @@ def status():
                  "account": (px or {}).get("account"), **(db.get("status_plex") or {})},
         **{name: {"connected": poller.connected(name), **(db.get(f"status_{name}") or {})}
            for name in ("plex_account", "plex_shared")},
+        **{name: {"connected": poller.connected(name), **{k: (db.get(name) or {}).get(k) for k in ("name", "username")},
+                  **(db.get(f"status_{name}") or {})} for name in jellyfin.NAMES},
         "alerts": {"kind": (db.get("alerts") or {}).get("kind"), "error": db.get("alerts_error")},
         "artwork": artwork.status(),
         "last_backup": db.get("last_backup"), "redirect_uri": redirect_uri(), "import": importers.job,
@@ -362,6 +364,8 @@ def check_now(name: str):
 def disconnect(name: str):
     if name not in poller.MODULES:
         raise HTTPException(404, "No such connection.")
+    if name in jellyfin.NAMES:
+        jellyfin.disconnect(name)
     # Both of the other Plex routes use the same sign-in.
     for n in ("plex", "plex_account", "plex_shared") if name == "plex" else (name,):
         db.put(n, None)
@@ -467,6 +471,17 @@ class PlexAccount(BaseModel):
 def plex_account(body: PlexAccount):
     db.put("plex", dict(db.get("plex"), account=body.id))
     return {"ok": True}
+
+
+class MediaServer(BaseModel):
+    address: str = Field(pattern=r"^\s*https?://[^\s?#]+\s*$")
+    username: str = Field(min_length=1, max_length=200)
+    password: str = Field("", max_length=1000)
+
+
+@app.post("/api/jellyfin/connect", include_in_schema=False, dependencies=Web)
+def connect_jellyfin(body: MediaServer):
+    return poller.run(jellyfin.connect(body.address, body.username.strip(), body.password))
 
 
 # ---------- alerts ----------

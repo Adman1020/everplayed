@@ -20,7 +20,9 @@ RENEW_DAYS = (14, 3, 1)
 IF_DOWN = {"spotify": "Spotify only remembers your last 50 tracks, so fix this soon to avoid a gap.",
            "plex": "Plays will be picked up from the server's history once it works again.",
            "plex_account": "Plays will be picked up from your Plex account once it works again.",
-           "plex_shared": "Only the latest play of each item can be picked up later, so repeats may be missed."}
+           "plex_shared": "Only the latest play of each item can be picked up later, so repeats may be missed.",
+           "jellyfin": "Only the latest play of each item can be picked up later, so repeats may be missed.",
+           "emby": "Only the latest play of each item can be picked up later, so repeats may be missed."}
 started = time.time()
 
 
@@ -69,7 +71,7 @@ def configure(kind, url=None, token=None, to=None):
     if kind == "telegram" and not re.fullmatch(r"\d+:[\w-]+", cfg["token"]):
         raise ValueError("That doesn't look like a Telegram bot token. It has numbers, a colon, then letters.")
     try:
-        send(cfg, "Everplayed alerts are on", "You'll get a message here if Spotify or Plex stops being recorded.", "test")
+        send(cfg, "Everplayed alerts are on", "You'll get a message here if something stops being recorded.", "test")
     except httpx.HTTPStatusError as e:
         raise ValueError(f"{label} refused the test message (error {e.response.status_code}). Check what you entered."
                          + _reason(e.response)) from None

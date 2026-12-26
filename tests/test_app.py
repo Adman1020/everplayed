@@ -10,7 +10,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from everplayed import db, importers, main, plex, poller, spotify
+from everplayed import db, importers, jellyfin, main, plex, poller, spotify
 from .conftest import T
 
 REAL = httpx.Client
@@ -36,7 +36,7 @@ def outside(monkeypatch):
     def fake(**kw):
         kw.pop("transport", None)
         return REAL(transport=httpx.MockTransport(answer), **kw)
-    for module in (spotify, plex, importers):
+    for module in (spotify, plex, importers, jellyfin):
         monkeypatch.setattr(module.httpx, "Client", fake)
     monkeypatch.setattr(importers.time, "sleep", lambda s: None)
     return o

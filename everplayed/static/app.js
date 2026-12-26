@@ -191,8 +191,8 @@ const pages = {
   async ""(q) {
     const [t, s] = await Promise.all([get("totals"), get("status")]);
     if (!t.plays && !SOURCES.some(([k]) => s[k].connected)) {
-      page.innerHTML = html`<div class="hero"><div><h1>Nothing recorded yet</h1><p class="soft">Connect Spotify or Plex and your plays will appear here by themselves. You can also bring in your older history.</p>
-        <a class="button" href="#/settings">Connect Spotify or Plex</a></div></div>`;
+      page.innerHTML = html`<div class="hero"><div><h1>Nothing recorded yet</h1><p class="soft">Connect Spotify, Plex, Jellyfin or Emby and your plays will appear here by themselves. You can also bring in your older history.</p>
+        <a class="button" href="#/settings">Connect a service</a></div></div>`;
       return;
     }
     page.innerHTML = html`${notices(s)}<div class="bar">${seg([["", "All"], ["music", "Music"], ["movie", "Films"], ["tv", "TV"]], q.type || "",
@@ -249,7 +249,7 @@ const pages = {
   settings,
 };
 
-const SOURCES = [["spotify", "Spotify isn't"], ["plex", "Plex isn't"], ["plex_account", "Your Plex account history isn't"], ["plex_shared", "Some shared Plex servers aren't"]];
+const SOURCES = [["spotify", "Spotify isn't"], ["plex", "Plex isn't"], ["plex_account", "Your Plex account history isn't"], ["plex_shared", "Some shared Plex servers aren't"], ["jellyfin", "Jellyfin isn't"], ["emby", "Emby isn't"]];
 const notices = s => html`${SOURCES.map(([k, name]) => s[k].connected && (s[k].error
   ? html`<p class="notice"><strong>${name} being recorded.</strong> ${s[k].error} Since ${moment(s[k].failing_since)}. <a href="#/settings">Open settings</a></p>`
   : s[k].renew_soon && html`<p class="notice"><strong>Sign in to Spotify again before ${date(s[k].sign_in_ends)}.</strong> Spotify ends every sign-in after 180 days. <a href="#/settings">Open settings</a></p>`))}`;
@@ -295,9 +295,18 @@ async function settings() {
     <details id="plexdirect"><summary>Connect by address instead</summary><p class="soft">Use this if your server isn't found after signing in.</p>
     <form class="stack" id="plexaddress"><label>Server address<input name="address" required autocomplete="off" placeholder="http://192.168.1.10:32400"></label>
       <label>Plex token (only if asked for)<input name="token" type="password" autocomplete="off"></label><button>Connect</button></form></details></section>
+  <section class="card" id="jellyfin"><div class="state"><h3>Jellyfin and Emby</h3>${!s.jellyfin.connected && !s.emby.connected && html`<span class="soft small">Not connected</span>`}</div>
+    <p class="soft">Records the films, TV and music you play. You don't need to own the server. For plays before today, only the latest of each item.</p>
+    ${[["jellyfin", "Jellyfin"], ["emby", "Emby"]].map(([k, name]) => s[k].connected && html`<div class="state"><strong>${name}</strong><span class="soft small">${state(s[k])}</span></div>
+      <p class="soft small">${s[k].username} on ${s[k].name}</p>${s[k].error && html`<p class="bad">${s[k].error}</p>`}
+      <div class="bar"><button data-check="${k}">Check now</button><button data-off="${k}">Disconnect</button></div>`)}
+    <details ${s.jellyfin.connected || s.emby.connected ? "" : new Safe("open")}><summary>${s.jellyfin.connected || s.emby.connected ? "Sign in again, or connect the other one" : "Set up"}</summary>
+    <form class="stack" id="jellyform"><label>Server address<input name="address" required autocomplete="off" placeholder="http://192.168.1.10:8096"></label>
+      <label>Username<input name="username" required autocomplete="off"></label><label>Password<input name="password" type="password" autocomplete="off"></label>
+      <p class="soft small">Your password is used once to sign in, and isn't saved.</p><button class="go">Connect</button></form></details></section>
   <h2>Alerts</h2>
   <section class="card" id="alerts"><div class="state"><h3>Tell me if recording stops</h3><span class="soft small">${s.alerts.error ? html`<span class="bad">${s.alerts.error}</span>` : s.alerts.kind ? `On, using ${ALERTS[s.alerts.kind].name}` : "Off"}</span></div>
-    <p class="soft">You get a message when Spotify or Plex has failed for 30 minutes, straight away if a sign-in ends, and again when it recovers. You're also reminded before your Spotify sign-in runs out.</p>
+    <p class="soft">You get a message when a connection has failed for 30 minutes, straight away if a sign-in ends, and again when it recovers. You're also reminded before your Spotify sign-in runs out.</p>
     ${s.alerts.kind && html`<div class="bar"><button id="noalerts">Turn off</button></div>`}
     <details ${s.alerts.kind ? "" : new Safe("open")}><summary>${s.alerts.kind ? "Change" : "Set up"}</summary>
     <form class="stack" id="alertform"><label>Send to<select name="kind">${Object.entries(ALERTS).map(([k, v]) => html`<option value="${k}">${v.menu || v.name}</option>`)}</select></label>
@@ -339,6 +348,7 @@ async function settings() {
   form("plexaddress", async v => { await post("plex/address", v); settings(); });
   form("sp2", async v => { await post("spotify/finish", v); settings(); });
   form("file", async (_, f) => { await post("import/file", new FormData(f)); f.reset(); await watch(); });
+  form("jellyform", async v => { await post("jellyfin/connect", v); settings(); });
   form("alertform", async v => { await post("alerts", v); settings(); });
   const alertFields = () => {
     const f = el("alertform"), a = ALERTS[f.kind.value];
