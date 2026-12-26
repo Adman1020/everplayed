@@ -275,8 +275,11 @@ async function settings() {
     </details></section>
   <section class="card" id="plex"><div class="state"><h3>Plex</h3><span class="soft small">${state(px)}</span></div>
     <p class="soft">Records music, films and TV from a Plex server you own, including plays from before today that the server remembers.</p>
-    <div class="bar">${px.connected && html`<button data-check="plex">Check now</button>`}<button id="plexin" class="${px.signed_in ? "" : "go"}">${px.signed_in ? "Sign in again" : "Sign in to Plex"}</button>${px.signed_in && html`<button data-off="plex">Disconnect</button>`}</div>
-    <div id="plexmore"></div></section>
+    <div class="bar">${px.connected && html`<button data-check="plex">Check now</button>`}<button id="plexin" class="${px.signed_in ? "" : "go"}">${px.signed_in ? "Sign in again" : "Sign in to Plex"}</button>${(px.signed_in || px.connected) && html`<button data-off="plex">Disconnect</button>`}</div>
+    <div id="plexmore"></div>
+    <details id="plexdirect"><summary>Connect by address instead</summary><p class="soft">Use this if your server isn't found after signing in.</p>
+    <form class="stack" id="plexaddress"><label>Server address<input name="address" required autocomplete="off" placeholder="http://192.168.1.10:32400"></label>
+      <label>Plex token (only if asked for)<input name="token" type="password" autocomplete="off"></label><button>Connect</button></form></details></section>
   <h2>Alerts</h2>
   <section class="card" id="alerts"><div class="state"><h3>Tell me if recording stops</h3><span class="soft small">${s.alerts.error ? html`<span class="bad">${s.alerts.error}</span>` : s.alerts.kind ? `On, using ${{ ntfy: "ntfy", discord: "Discord", webhook: "a webhook" }[s.alerts.kind]}` : "Off"}</span></div>
     <p class="soft">You get a message when Spotify or Plex has failed for 30 minutes, straight away if a sign-in ends, and again when it recovers. You're also reminded before your Spotify sign-in runs out.</p>
@@ -313,6 +316,7 @@ async function settings() {
     const tab = direct ? null : open("", "_blank");
     try { const { url } = await post("spotify/start", v); if (tab) tab.location = url; else location.href = url; } catch (e) { tab?.close(); throw e; }
   });
+  form("plexaddress", async v => { await post("plex/address", v); settings(); });
   form("sp2", async v => { await post("spotify/finish", v); settings(); });
   form("file", async (_, f) => { await post("import/file", new FormData(f)); f.reset(); await watch(); });
   form("alertform", async v => { await post("alerts", v); settings(); });
@@ -381,7 +385,7 @@ async function settings() {
   };
   lockUser(s.listenbrainz_user);
   el("lbchange").onclick = () => { lockUser(""); el("lb").user.focus(); };
-  if (px.signed_in) plexOptions(px, el("plexmore")).catch(e => { el("plexmore").innerHTML = html`<p class="bad">${e.message}</p>`; });
+  if (px.signed_in || px.connected) plexOptions(px, el("plexmore")).catch(e => { el("plexmore").innerHTML = html`<p class="bad">${e.message}</p>`; });
 }
 
 async function plexOptions(px, box) {
@@ -389,7 +393,12 @@ async function plexOptions(px, box) {
     const servers = await get("plex/servers");
     box.innerHTML = servers.length ? html`<form class="stack"><label>Server<select name="id">${servers.map(v => html`<option value="${v.id}">${v.name}</option>`)}</select></label>
       <label>Address, if it can't be found by itself<input name="address" placeholder="http://192.168.1.10:32400"></label><button class="go">Use this server</button></form>`
-      : html`<p>This Plex account doesn't own a server. Only a server's owner can read its play history.</p>`;
+      : "";
+    if (!servers.length) {
+      const me = await get("plex/who");
+      box.innerHTML = html`<p class="notice"><strong>Plex says ${me.name} doesn't own a server.</strong> ${me.shared.length ? `It can only see ${me.shared.join(", ")}, shared by someone else. ` : ""}Your server may be linked to a different Plex account, or to none. Enter its address below and Everplayed will check.</p>`;
+      document.getElementById("plexdirect").open = true;
+    }
     const f = box.querySelector("form");
     if (f) f.onsubmit = e => { e.preventDefault(); act(f.querySelector("button"), async () => { await post("plex/server", Object.fromEntries(new FormData(f))); settings(); }); };
     return;

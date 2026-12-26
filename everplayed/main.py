@@ -288,7 +288,7 @@ def status():
     out = {
         "spotify": {"connected": bool(sp), "client_id": (sp or {}).get("client_id"), "sign_in_ends": ends,
                     "renew_soon": bool(ends and ends < now + 21 * 86400), **(db.get("status_spotify") or {})},
-        "plex": {"connected": poller.connected("plex"), "signed_in": bool(px), "server": (px or {}).get("name"),
+        "plex": {"connected": poller.connected("plex"), "signed_in": bool((px or {}).get("token")), "server": (px or {}).get("name"),
                  "account": (px or {}).get("account"), **(db.get("status_plex") or {})},
         "alerts": {"kind": (db.get("alerts") or {}).get("kind"), "error": db.get("alerts_error")},
         "last_backup": db.get("last_backup"), "redirect_uri": redirect_uri(), "import": importers.job,
@@ -350,12 +350,30 @@ def plex_pin():
 
 @app.get("/api/plex/servers", include_in_schema=False, dependencies=Web)
 def plex_servers():
-    return [{"id": s["id"], "name": s["name"]} for s in plex.servers()] if db.get("plex") else []
+    return [{"id": s["id"], "name": s["name"]} for s in plex.servers()] if (db.get("plex") or {}).get("token") else []
 
 
 @app.get("/api/plex/accounts", include_in_schema=False, dependencies=Web)
 def plex_accounts():
     return plex.accounts() if poller.connected("plex") else []
+
+
+@app.get("/api/plex/who", include_in_schema=False, dependencies=Web)
+def plex_who():
+    if not (db.get("plex") or {}).get("token"):
+        raise HTTPException(404, "Not signed in to Plex.")
+    return plex.who()
+
+
+class PlexAddress(BaseModel):
+    address: str = Field(pattern=r"^\s*https?://[^\s?#]+\s*$")
+    token: str | None = None
+
+
+@app.post("/api/plex/address", include_in_schema=False, dependencies=Web)
+def plex_address(body: PlexAddress):
+    plex.use_address(body.address, (body.token or "").strip() or None)
+    return poller.run("plex")
 
 
 class PlexServer(BaseModel):

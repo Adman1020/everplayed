@@ -28,7 +28,9 @@ Keep it on your home network, or behind a reverse proxy with https if you open i
 ## Connect
 
 **Plex.** Settings > Sign in to Plex. You must own the server. The first check reads everything the server remembers.
-If the server isn't found, enter its address, such as `http://192.168.1.10:32400`.
+If the server isn't found, choose **Connect by address instead** and enter its home network address, such as
+`http://192.168.1.10:32400`. That doesn't depend on plex.tv, and says what's wrong if it can't connect. To check by hand,
+open `http://<server>:32400/identity`: `claimed="0"` means the server isn't linked to any Plex account.
 
 **Spotify.** Spotify needs you to make your own free app, and its owner needs Premium.
 1. In the [developer dashboard](https://developer.spotify.com/dashboard), create an app with Web API and the redirect

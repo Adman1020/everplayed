@@ -286,6 +286,57 @@ def test_plex_and_trakt_agree(web, outside, plexed):
     assert (t["movie"], t["tv"]) == (1, 1)
 
 
+def direct(web, outside, claimed=True, accepts=("OWNER",), **body):
+    def handler(r):
+        if r.url.host == "plex.tv":
+            return [] if r.url.path.endswith("resources") else {"username": "me"}
+        if r.url.path == "/identity":
+            assert "x-plex-token" not in r.headers
+            return {"MediaContainer": {"machineIdentifier": "M9", "claimed": claimed}}
+        if r.headers.get("x-plex-token") not in accepts:
+            return httpx.Response(401)
+        if r.url.path == "/":
+            return {"MediaContainer": {"friendlyName": "Tower"}}
+        return {"MediaContainer": {"Metadata": [{"historyKey": "/h/1", "viewedAt": T, "accountID": 1, "type": "movie",
+                                                 "title": "Heat"}] if "history" in r.url.path else []}}
+    outside.handler = handler
+    return web.post("/api/plex/address", json={"address": "http://192.168.1.5:32400/"} | body)
+
+
+def test_plex_by_address_without_plex_tv(web, outside):
+    db.put("plex", {"token": "OWNER"})
+    assert direct(web, outside).json()["error"] is None
+    assert web.get("/api/plex/servers").json() == []
+    assert web.get("/api/plex/who").json() == {"name": "me", "shared": []}
+    assert web.get("/api/totals").json()["movie"] == 1
+    s = web.get("/api/status").json()["plex"]
+    assert s["connected"] and s["server"] == "Tower"
+
+
+def test_plex_by_address_with_typed_token_or_none(web, outside):
+    assert direct(web, outside, token="OWNER").status_code == 200
+    assert direct(web, outside, claimed=False, accepts=(None,)).status_code == 200
+
+
+def test_plex_by_address_says_what_is_wrong(web, outside):
+    db.put("plex", {"token": "SOMEONE"})
+    assert "different Plex account" in direct(web, outside).json()["detail"]
+    assert "isn't linked to any" in direct(web, outside, claimed=False).json()["detail"]
+    assert "didn't accept that token" in direct(web, outside, token="bad").json()["detail"]
+    outside.handler = lambda r: httpx.Response(200, text="<html>Sign in</html>")
+    assert "isn't a Plex server" in web.post("/api/plex/address", json={"address": "https://plex.me"}).json()["detail"]
+    outside.handler = lambda r: (_ for _ in ()).throw(httpx.ConnectError("x"))
+    assert "Nothing answered" in web.post("/api/plex/address", json={"address": "http://10.0.0.9:32400"}).json()["detail"]
+    assert db.get("plex") == {"token": "SOMEONE"}
+
+
+def test_signing_in_again_keeps_the_chosen_plex_user(web, outside, plexed):
+    web.post("/api/plex/account", json={"id": 7})
+    web.post("/api/plex/start")
+    web.get("/api/plex/pin")
+    assert db.get("plex")["account"] == 7 and db.get("plex")["url"]
+
+
 def test_plex_failure_shows_and_clears(web, outside, plexed):
     working = outside.handler
     outside.handler = lambda r: httpx.Response(500)

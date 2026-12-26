@@ -56,16 +56,39 @@ def check() -> bool:
     token = r.json().get("authToken")
     if not token:
         return False
-    db.put("plex", {"token": token})
+    old = db.get("plex") or {}
     db.put("plex_pending", None)
+    if old.get("direct"):
+        db.put("plex", dict(old, token=token))
+        db.put("status_plex", None)
+        return True
+    db.put("plex", {"token": token})
     found = servers()
+    if any(s["id"] == old.get("server") for s in found):
+        use_server(old["server"], old.get("manual"))
+        db.put("plex", dict(db.get("plex"), account=old["account"]))
+        return True
     if len(found) == 1:
         use_server(found[0]["id"])
     return True
 
 
+def who() -> dict:
+    """The signed-in account's name, and the servers others share with it."""
+    h = headers(db.get("plex")["token"])
+    with client() as http:
+        r = http.get(f"{TV}/user", headers=h)
+        r.raise_for_status()
+        shared = http.get(f"{TV}/resources", headers=h)
+        shared.raise_for_status()
+    u = r.json()
+    return {"name": u.get("username") or u.get("title") or u.get("email"),
+            "shared": [s["name"] for s in shared.json()
+                       if "server" in (s.get("provides") or "").split(",") and not s.get("owned")]}
+
+
 def servers() -> list:
-    """Plex servers this account owns. Only owners can read play history."""
+    """Plex servers plex.tv says this account owns. Only owners can read play history."""
     with client() as http:
         r = http.get(f"{TV}/resources", params={"includeHttps": 1}, headers=headers(db.get("plex")["token"]))
         r.raise_for_status()
@@ -104,6 +127,46 @@ def use_server(server_id, manual=None):
     cfg = {"token": db.get("plex")["token"], "server": server_id, "name": server["name"], "url": url,
            "manual": manual or None, "server_token": server["token"], "account": 1}  # 1 is always the owner
     db.put("plex", cfg)
+    db.put("status_plex", None)
+
+
+def use_address(address, token=None):
+    """Connect straight to a server, whatever plex.tv says about who owns it."""
+    url, old = address.strip().rstrip("/"), db.get("plex") or {}
+    if url.endswith("/web"):
+        url = url[:-4]
+    with client(10) as http:
+        try:
+            r = http.get(f"{url}/identity", headers={"Accept": "application/json"})
+            r.raise_for_status()
+            me = r.json()["MediaContainer"]
+            server = me["machineIdentifier"]
+        except httpx.TransportError:
+            raise ValueError(f"Nothing answered at {url}. Use the server's home network address, "
+                             "such as http://192.168.1.10:32400.") from None
+        except (httpx.HTTPStatusError, ValueError, KeyError, TypeError):
+            raise ValueError(f"Something answered at {url}, but it isn't a Plex server. A login page in front of it, "
+                             "such as Cloudflare Access, would cause this. Use its home network address.") from None
+        # The token that was typed, then the signed-in account, then none (servers can trust the home network).
+        for t in dict.fromkeys([token] if token else [old.get("token"), None]):
+            r = http.get(f"{url}/status/sessions/history/all", headers=headers(t),
+                         params={"X-Plex-Container-Start": 0, "X-Plex-Container-Size": 1})
+            if r.status_code == 200:
+                break
+        else:
+            if token:
+                raise ValueError("The server didn't accept that token. It has to belong to the server's owner.")
+            if me.get("claimed") in (False, 0, "0"):
+                raise ValueError("Found the server, but it isn't linked to any Plex account, so it can't tell who you are. "
+                                 "Open its own page at home, go to Settings > General, and sign in or claim it there. Then try again.")
+            raise ValueError("Found the server, but it belongs to a different Plex account from the one signed in here. "
+                             "Sign in with the account that set the server up, or enter that account's token below.")
+        try:
+            name = http.get(f"{url}/", headers=headers(t)).json()["MediaContainer"]["friendlyName"]
+        except (httpx.HTTPError, ValueError, KeyError, TypeError):
+            name = url
+    db.put("plex", {"token": old.get("token"), "server": server, "name": name, "url": url, "manual": url,
+                    "direct": True, "server_token": t, "account": 1})
     db.put("status_plex", None)
 
 
@@ -210,6 +273,8 @@ def poll():
 
 def _find_again(cfg):
     """The server may have a new address; look it up for the next try."""
+    if cfg.get("direct"):
+        return
     try:
         server = next((s for s in servers() if s["id"] == cfg["server"]), None)
         url = server and _reachable(server, cfg.get("manual"))
