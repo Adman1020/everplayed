@@ -254,6 +254,20 @@ const notices = s => html`${[["spotify", "Spotify"], ["plex", "Plex"]].map(([k, 
   : s[k].renew_soon && html`<p class="notice"><strong>Sign in to Spotify again before ${date(s[k].sign_in_ends)}.</strong> Spotify ends every sign-in after 180 days. <a href="#/settings">Open settings</a></p>`))}`;
 
 // ---- settings ----
+/** Alert services: which boxes each shows, as [label, example, optional]. */
+const ALERTS = {
+  ntfy: { name: "ntfy", menu: "ntfy (free phone app)", help: "Install the ntfy app and subscribe to a topic with a name nobody would guess.",
+    url: ["Topic address", "https://ntfy.sh/a-topic-name-nobody-would-guess"], token: ["Access token, if your server needs one", "", true] },
+  pushover: { name: "Pushover", help: html`Your user key is on your <a href="https://pushover.net" target="_blank" rel="noopener">Pushover page</a>. Create an application there called Everplayed to get its API token.`,
+    token: ["Application API token"], to: ["User key"] },
+  telegram: { name: "Telegram", help: "Create a bot with @BotFather to get its token, then send your bot a message so it's allowed to reply. @userinfobot tells you your chat ID.",
+    token: ["Bot token"], to: ["Chat ID", "123456789"] },
+  discord: { name: "Discord", help: "In a channel's settings, choose Integrations, then Webhooks.", url: ["Webhook address", "https://discord.com/api/webhooks/…"] },
+  slack: { name: "Slack", help: "Create an incoming webhook for the channel you want.", url: ["Webhook address", "https://hooks.slack.com/services/…"] },
+  gotify: { name: "Gotify", help: "Create an application in Gotify to get its token.", url: ["Server address", "http://192.168.1.10:8070"], token: ["Application token"] },
+  webhook: { name: "a webhook", menu: "Home Assistant or another webhook", help: "Receives JSON with a title, a message and an event.",
+    url: ["Webhook address", "http://192.168.1.10:8123/api/webhook/everplayed"] },
+};
 let timer;
 async function settings() {
   const [s, tokens] = await Promise.all([get("status"), get("tokens")]);
@@ -281,13 +295,13 @@ async function settings() {
     <form class="stack" id="plexaddress"><label>Server address<input name="address" required autocomplete="off" placeholder="http://192.168.1.10:32400"></label>
       <label>Plex token (only if asked for)<input name="token" type="password" autocomplete="off"></label><button>Connect</button></form></details></section>
   <h2>Alerts</h2>
-  <section class="card" id="alerts"><div class="state"><h3>Tell me if recording stops</h3><span class="soft small">${s.alerts.error ? html`<span class="bad">${s.alerts.error}</span>` : s.alerts.kind ? `On, using ${{ ntfy: "ntfy", discord: "Discord", webhook: "a webhook" }[s.alerts.kind]}` : "Off"}</span></div>
+  <section class="card" id="alerts"><div class="state"><h3>Tell me if recording stops</h3><span class="soft small">${s.alerts.error ? html`<span class="bad">${s.alerts.error}</span>` : s.alerts.kind ? `On, using ${ALERTS[s.alerts.kind].name}` : "Off"}</span></div>
     <p class="soft">You get a message when Spotify or Plex has failed for 30 minutes, straight away if a sign-in ends, and again when it recovers. You're also reminded before your Spotify sign-in runs out.</p>
     ${s.alerts.kind && html`<div class="bar"><button id="noalerts">Turn off</button></div>`}
     <details ${s.alerts.kind ? "" : new Safe("open")}><summary>${s.alerts.kind ? "Change" : "Set up"}</summary>
-    <form class="stack" id="alertform"><label>Send to<select name="kind"><option value="ntfy">ntfy (phone app)</option><option value="discord">Discord</option><option value="webhook">Home Assistant or another webhook</option></select></label>
-      <label>Address<input name="url" type="url" required autocomplete="off" placeholder="https://ntfy.sh/a-topic-name-nobody-would-guess"></label>
-      <label id="ntfytoken">Access token, if your ntfy server needs one<input name="token" type="password" autocomplete="off"></label><button>Send a test and turn on</button></form></details></section>
+    <form class="stack" id="alertform"><label>Send to<select name="kind">${Object.entries(ALERTS).map(([k, v]) => html`<option value="${k}">${v.menu || v.name}</option>`)}</select></label>
+      <p class="soft small" id="alerthelp"></p>
+      ${["url", "token", "to"].map(n => html`<label><span></span><input name="${n}" autocomplete="off"></label>`)}<button>Send a test and turn on</button></form></details></section>
   <h2>Bring in older history</h2>
   <p class="soft">Import as many as you like, in any order. The same play from two services is counted once, and importing again adds only what's new.</p>
   <section class="card"><h3>From a file</h3><p class="soft">Choose a ZIP, JSON or CSV file. These work:</p>
@@ -320,11 +334,21 @@ async function settings() {
   form("sp2", async v => { await post("spotify/finish", v); settings(); });
   form("file", async (_, f) => { await post("import/file", new FormData(f)); f.reset(); await watch(); });
   form("alertform", async v => { await post("alerts", v); settings(); });
-  el("alertform").kind.onchange = e => {
-    const k = e.target.value;
-    el("ntfytoken").hidden = k !== "ntfy";
-    el("alertform").url.placeholder = { ntfy: "https://ntfy.sh/a-topic-name-nobody-would-guess", discord: "https://discord.com/api/webhooks/…", webhook: "http://192.168.1.10:8123/api/webhook/everplayed" }[k];
+  const alertFields = () => {
+    const f = el("alertform"), a = ALERTS[f.kind.value];
+    el("alerthelp").innerHTML = a.help;
+    for (const n of ["url", "token", "to"]) {
+      const box = f[n], [label, hint, optional] = a[n] || [];
+      box.parentElement.hidden = box.disabled = !label;
+      box.required = !!label && !optional;
+      box.value = "";
+      box.placeholder = hint || "";
+      box.type = n === "token" ? "password" : "text";
+      box.previousElementSibling.textContent = label || "";
+    }
   };
+  el("alertform").kind.onchange = alertFields;
+  alertFields();
   if (el("noalerts")) el("noalerts").onclick = e => act(e.target, async () => { await api("alerts", { method: "DELETE" }); settings(); });
   form("lb", async v => { await post("import/listenbrainz", v); lockUser(v.user.trim()); await watch(); });
   form("fm", async v => { await post("import/lastfm", v); await watch(); });

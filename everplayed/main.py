@@ -8,7 +8,7 @@ import tempfile
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, UploadFile
@@ -400,14 +400,15 @@ def plex_account(body: PlexAccount):
 # ---------- alerts ----------
 
 class Alerts(BaseModel):
-    kind: str = Field(pattern="^(ntfy|discord|webhook)$")
-    url: str = Field(pattern=r"^https?://\S+$")
-    token: str | None = None
+    kind: Literal["ntfy", "pushover", "telegram", "discord", "slack", "gotify", "webhook"]
+    url: str = ""
+    token: str = ""
+    to: str = ""
 
 
 @app.post("/api/alerts", include_in_schema=False, dependencies=Web)
 def set_alerts(body: Alerts):
-    alerts.configure(body.kind, body.url, (body.token or "").strip())
+    alerts.configure(body.kind, body.url.strip(), body.token.strip(), body.to.strip())
     db.put("alerts_error", None)
     return {"ok": True}
 

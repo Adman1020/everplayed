@@ -24,7 +24,7 @@ one file on your own machine, with an open API, so that can't happen to it.
 - **Brings your past with you.** Imports from Spotify, Last.fm, ListenBrainz, Trakt and Simkl.
 - **Counts each play once**, even when several services report it.
 - **Shows it clearly.** Every artist, album, track, film and show has its own page, with plays over time.
-- **Tells you if it breaks.** A message by ntfy, Discord or webhook when a connection stops working.
+- **Tells you if it breaks.** A message by ntfy, Pushover, Telegram, Discord, Slack, Gotify or webhook when a connection stops working.
 - **Works with other apps.** Read your history or send plays through the API. It also accepts ListenBrainz scrobblers.
 - **Yours to take away.** One SQLite file, backed up nightly, with CSV and JSON downloads.
 
@@ -93,7 +93,8 @@ you can skip it.
 
 ### Alerts
 
-Under **Settings > Alerts**, choose ntfy, Discord, or a webhook such as Home Assistant's. You're told when a connection
+Under **Settings > Alerts**, choose ntfy, Pushover, Telegram, Discord, Slack, Gotify, or a webhook such as
+Home Assistant's. You're told when a connection
 has failed for 30 minutes, when it recovers, and before your Spotify sign-in runs out.
 
 Everplayed can't tell you that it's switched off itself. For that, point a monitor such as Uptime Kuma at

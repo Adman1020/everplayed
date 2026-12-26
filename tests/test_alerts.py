@@ -100,3 +100,60 @@ def test_discord_and_webhook_formats(monkeypatch):
     alerts.configure("discord", "https://discord.com/api/webhooks/1/x")
     alerts.configure("webhook", "http://ha/api/webhook/x")
     assert "content" in got[0] and got[1]["event"] == "test"
+
+
+@pytest.fixture
+def requests(monkeypatch):
+    got, real = [], httpx.Client
+    got_reply = {"r": httpx.Response(200, json={})}
+
+    def answer(r):
+        got.append(r)
+        return got_reply["r"]
+    monkeypatch.setattr(alerts.httpx, "Client", lambda **k: real(transport=httpx.MockTransport(answer)))
+    return got, got_reply
+
+
+def test_pushover(requests):
+    got, _ = requests
+    alerts.configure("pushover", token="APP", to="USER")
+    form = dict(httpx.QueryParams(got[0].content.decode()))
+    assert str(got[0].url) == "https://api.pushover.net/1/messages.json"
+    assert (form["token"], form["user"], form["title"]) == ("APP", "USER", "Everplayed alerts are on")
+
+
+def test_telegram_gotify_and_slack(requests):
+    got, _ = requests
+    alerts.configure("telegram", token="12:ab-C_d", to="99")
+    alerts.configure("gotify", "http://g:8070/", "KEY")
+    alerts.configure("slack", "https://hooks.slack.com/services/x")
+    assert got[0].url.path == "/bot12:ab-C_d/sendMessage" and json.loads(got[0].content)["chat_id"] == "99"
+    assert str(got[1].url) == "http://g:8070/message" and got[1].headers["x-gotify-key"] == "KEY"
+    assert json.loads(got[2].content)["text"].startswith("*Everplayed")
+
+
+def test_refusal_is_explained_and_nothing_saved(requests):
+    _, reply = requests
+    reply["r"] = httpx.Response(400, json={"status": 0, "errors": ["user identifier is not valid"]})
+    with pytest.raises(ValueError, match="Pushover refused.*user identifier is not valid"):
+        alerts.configure("pushover", token="SECRET", to="USER")
+    reply["r"] = httpx.Response(404, text="no")
+    with pytest.raises(ValueError, match="error 404") as e:
+        alerts.configure("telegram", token="12:SECRET", to="9")
+    assert "SECRET" not in str(e.value)
+    assert db.get("alerts") is None
+
+
+@pytest.mark.parametrize("args", [("pushover", None, "APP"), ("gotify", "http://g"), ("ntfy", ""), ("slack", "hooks.slack.com/x"),
+                                  ("telegram", None, "../x", "1")])
+def test_incomplete_details_are_refused_before_sending(requests, args):
+    with pytest.raises(ValueError):
+        alerts.configure(*args)
+    assert requests[0] == []
+
+
+def test_alerts_saved_by_the_first_version_still_send(requests):
+    db.put("alerts", {"kind": "ntfy", "url": "https://ntfy.example/x", "token": None})
+    db.note("plex", "warning", "Look.")
+    alerts.check()
+    assert requests[0][0].content == b"Look."
