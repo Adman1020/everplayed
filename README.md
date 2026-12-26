@@ -1,6 +1,8 @@
 # Everplayed
 
-Status: idea
+[Open in Claude Code](https://claude.ai/code?repositories=Adman1020%2Feverplayed&prompt=Read%20README.md%20and%20CLAUDE.md%2C%20then%20suggest%20the%20next%20steps%20for%20this%20project.)
+
+Status: working
 Started: 2026-12-26
 
 ## What
