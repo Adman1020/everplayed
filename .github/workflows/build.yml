@@ -52,9 +52,9 @@ jobs:
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           IMAGE="ghcr.io/${GITHUB_REPOSITORY,,}"
-          echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_REPOSITORY_OWNER" --password-stdin
           for tag in latest "sha-${GITHUB_SHA::7}"; do
             docker tag everplayed:test "$IMAGE:$tag"
-            docker push -q "$IMAGE:$tag"
+            docker push "$IMAGE:$tag"
           done
           echo "Published \`$IMAGE:latest\`" >> "$GITHUB_STEP_SUMMARY"
