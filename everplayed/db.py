@@ -43,6 +43,10 @@ CREATE TABLE IF NOT EXISTS events(
   play_id INTEGER REFERENCES plays(id), played_at INTEGER NOT NULL,
   received_at INTEGER NOT NULL, raw BLOB, UNIQUE(source, source_id));
 CREATE INDEX IF NOT EXISTS events_play ON events(play_id);
+-- Pictures found by artwork.py. file is NULL when none was found; key is an artist, "artist|album", or a show's or film's id.
+CREATE TABLE IF NOT EXISTS art(
+  kind TEXT NOT NULL, key TEXT NOT NULL, file TEXT, credit TEXT, page TEXT, checked INTEGER NOT NULL,
+  PRIMARY KEY(kind, key)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS sessions(token_hash TEXT PRIMARY KEY, expires INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS tokens(

@@ -170,10 +170,10 @@ const periodMenu = (value, first) => {
 };
 
 /** Page for one artist, album, show, film or track. */
-async function thing({ title, sub, image, tall, filter, noun, lists, row }, q) {
+async function thing({ title, sub, image, credit, tall, filter, noun, lists, row }, q) {
   const [all, now] = await Promise.all([get("totals", filter), get("totals", { ...filter, ...span(q.period) })]);
   if (!all.plays) { page.innerHTML = html`<h1>${title}</h1><p class="soft">You have no plays of this.</p>`; return; }
-  page.innerHTML = html`<div class="hero">${art(image, title, tall)}<div><h1>${title}</h1><p class="soft">${sub}</p></div></div>
+  page.innerHTML = html`<div class="hero">${art(image, title, tall)}<div><h1>${title}</h1><p class="soft">${sub}</p>${credit && html`<p class="soft small">Picture: ${credit.url ? html`<a href="${credit.url}" target="_blank" rel="noopener">${credit.name}</a>` : credit.name}</p>`}</div></div>
     <dl class="facts"><div><dt>${noun[1]}</dt><dd>${num(all.plays)}</dd></div>
       <div><dt>First ${noun[0]}</dt><dd>${date(all.first)}</dd></div><div><dt>Last ${noun[0]}</dt><dd>${date(all.last)}</dd></div></dl>
     <div class="bar"><h2 style="margin:0;flex:1">Over time</h2>${periodMenu(q.period || "", all.first)}</div>
@@ -214,24 +214,24 @@ const pages = {
 
   async artist(q) {
     const filter = { artist: q.name, type: "music" }, [best] = await get("top/artist", { artist: q.name, limit: 1 });
-    await thing({ title: best?.name || q.name, sub: "Artist", image: best?.image, filter, noun: ["listen", "Listens"],
+    await thing({ title: best?.name || q.name, sub: "Artist", image: best?.image, credit: best?.image_credit, filter, noun: ["listen", "Listens"],
       lists: ["track", "album"], row: { artist: false } }, q);
   },
   async album(q) {
     const filter = { album: q.name, artist: q.artist, type: "music" }, [best] = await get("top/album", { album: q.name, artist: q.artist, limit: 1 });
-    await thing({ title: q.name, sub: html`Album by <a href="${link("artist", { name: q.artist })}">${q.artist}</a>`, image: best?.image, filter,
+    await thing({ title: q.name, sub: html`Album by <a href="${link("artist", { name: q.artist })}">${q.artist}</a>`, image: best?.image, credit: best?.image_credit, filter,
       noun: ["listen", "Listens"], lists: ["track"], row: { artist: false } }, q);
   },
   async show(q) {
     const filter = { show_id: q.id }, p = (await get("history", { ...filter, limit: 1 })).plays[0];
-    await thing({ title: p?.show || "TV show", sub: "TV show", image: p?.image, tall: true, filter, noun: ["watched", "Episodes watched"] }, q);
+    await thing({ title: p?.show || "TV show", sub: "TV show", image: p?.image, credit: p?.image_credit, tall: true, filter, noun: ["watched", "Episodes watched"] }, q);
   },
   async item(q) {
     const filter = { item_id: q.id }, p = (await get("history", { ...filter, limit: 1 })).plays[0];
     if (!p) throw new Error("That isn't in your history.");
     const sub = p.kind === "track" ? html`Track by <a href="${link("artist", { name: p.artist })}">${p.artist}</a>${p.album && html`, from <a href="${link("album", { name: p.album, artist: p.artist })}">${p.album}</a>`}`
       : p.kind === "movie" ? `Film${p.year ? `, ${p.year}` : ""}` : html`${ep(p)} of <a href="${link("show", { id: p.show_id })}">${p.show}</a>`;
-    await thing({ title: p.title, sub, image: p.image, tall: p.kind !== "track", filter,
+    await thing({ title: p.title, sub, image: p.image, credit: p.image_credit, tall: p.kind !== "track", filter,
       noun: p.kind === "track" ? ["listen", "Listens"] : ["watched", "Times watched"] }, q);
   },
 
@@ -314,6 +314,10 @@ async function settings() {
     <form class="stack" id="fm"><label>Username<input name="user" required autocomplete="off"></label><label>API key<input name="key" required autocomplete="off"></label><button>Import</button></form><div class="job" id="job-fm" role="status"></div></section>
   <section class="card"><h3>From Simkl</h3><p class="soft">Create an app in <a href="https://simkl.com/settings/developer/" target="_blank" rel="noopener">Simkl's developer settings</a> and enter its client ID.</p>
     <form class="stack" id="simkl"><label>Client ID<input name="client_id" required autocomplete="off"></label><button>Sign in and import</button></form><div id="simklcode"></div><div class="job" id="job-simkl" role="status"></div></section>
+  <h2>Pictures</h2>
+  <section class="card" id="artwork"><label class="tick"><input type="checkbox" ${s.artwork.on ? new Safe("checked") : ""}><span><strong>Find missing pictures</strong>
+    <span class="soft small">Looks in your Plex library first, then asks Plex, MusicBrainz, the Cover Art Archive, Wikimedia Commons and TVmaze. They see the names of artists, albums, films and shows, but never when you played them. Copies are kept on your server.</span>
+    <span class="small">${num(s.artwork.found)} found.${s.artwork.on && s.artwork.waiting > 0 ? ` ${num(s.artwork.waiting)} still to look up, most played first.` : ""}${s.artwork.on && s.artwork.error ? ` ${s.artwork.error}` : ""}</span></span></label></section>
   <h2>Other apps</h2>
   <section class="card"><p class="soft">Give each app its own token to read your history or send plays. Apps that let you set a ListenBrainz server can use <code>${location.origin}</code> with a token. <a href="/docs" target="_blank">API reference</a></p>
     ${tokens.length > 0 && html`<table><thead><tr><th>App</th><th>Last used</th><th></th></tr></thead><tbody>${tokens.map(t => html`<tr><td>${t.name}</td><td>${t.last_used ? date(t.last_used) : "Never"}</td><td><button data-token="${t.id}">Delete</button></td></tr>`)}</tbody></table><p></p>`}
@@ -327,6 +331,7 @@ async function settings() {
 
   const el = id => document.getElementById(id);
   const form = (id, work) => { const f = el(id); if (f) f.onsubmit = e => { e.preventDefault(); act(f.querySelector("button"), () => work(Object.fromEntries(new FormData(f)), f)); }; };
+  el("artwork").querySelector("input").onchange = async e => { await post("artwork", { on: e.target.checked }).catch(x => alert(x.message)); settings(); };
   form("sp1", async v => {
     const tab = direct ? null : open("", "_blank");
     try { const { url } = await post("spotify/start", v); if (tab) tab.location = url; else location.href = url; } catch (e) { tab?.close(); throw e; }

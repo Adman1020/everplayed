@@ -2,9 +2,10 @@
 import time
 from datetime import datetime, timedelta
 
+from . import artwork
 from .ingest import norm_artist
 
-SELECT = """SELECT p.id, p.played_at, p.album, p.source, i.id AS item_id, i.kind, i.title, i.artist, i.season, i.episode,
+SELECT = """SELECT p.id, p.played_at, p.album, p.source, i.id AS item_id, i.kind, i.title, i.artist, i.artist_key, i.season, i.episode,
   i.year, i.duration_ms, i.show_id, s.title AS show, COALESCE(i.image, s.image) AS image
   FROM live p JOIN items i ON i.id=p.item_id LEFT JOIN shows s ON s.id=i.show_id"""
 KINDS = {"music": "track", "track": "track", "movie": "movie", "tv": "episode", "episode": "episode"}
@@ -51,8 +52,15 @@ def _where(kind=None, start=None, end=None, artist=None, album=None, show_id=Non
     return " WHERE " + " AND ".join(cond), args
 
 
-def picture(row):
-    image = row.pop("image", None)
+def picture(row, con=None):
+    """Point `image` at something the page can show: the service's own picture, or one that was found."""
+    image, artist_key = row.pop("image", None), row.pop("artist_key", None)
+    if not image and con:
+        kind = row["kind"]
+        got = artwork.saved(con, "album", artwork.album_key(artist_key, row["album"])) if kind == "track" and row["album"] \
+            else artwork.saved(con, "show", row["show_id"]) if kind == "episode" else artwork.saved(con, "movie", row["item_id"])
+        row["image"], row["image_credit"] = got or (None, None)
+        return row
     row["image"] = (f"/api/image/{row['item_id']}" if row.get("item_id") else f"/api/image/show/{row['show_id']}") \
         if image and image.startswith("plex") else image
     return row
@@ -65,7 +73,7 @@ def history(con, limit=50, before=None, ids=False, **f):
         at, _, pid = str(before).partition(":")
         where += " AND (p.played_at, p.id) < (?, ?)"
         args += [int(at), int(pid or 0)]
-    rows = [picture(dict(r)) for r in con.execute(
+    rows = [picture(dict(r), con) for r in con.execute(
         f"{SELECT}{where} ORDER BY p.played_at DESC, p.id DESC LIMIT ?", args + [limit + 1])]
     more, rows = len(rows) > limit, rows[:limit]
     if ids:
@@ -90,9 +98,9 @@ def totals(con, **f):
 
 
 GROUPS = {
-    "artist": ("track", "i.artist_key", "MIN(i.artist) AS name"),
-    "album": ("track", "i.artist_key, p.album", "p.album AS name, MIN(i.artist) AS artist"),
-    "track": ("track", "i.id", "i.id AS item_id, i.title AS name, i.artist"),
+    "artist": ("track", "i.artist_key", "MIN(i.artist) AS name, i.artist_key"),
+    "album": ("track", "i.artist_key, p.album", "p.album AS name, MIN(i.artist) AS artist, i.artist_key"),
+    "track": ("track", "i.id", "i.id AS item_id, i.title AS name, i.artist, i.artist_key, MAX(p.album) AS album"),
     "movie": ("movie", "i.id", "i.id AS item_id, i.title AS name, i.year"),
     "show": ("episode", "i.show_id", "i.show_id, s.title AS name"),
 }
@@ -113,7 +121,16 @@ def top(con, by, limit=20, **f):
     out = []
     for r in map(dict, rows):
         some_item = r.pop("_any")
-        if (r["image"] or "").startswith("plex"):
+        key, album = r.pop("artist_key", None), r.pop("album", None) if by == "track" else r["name"]
+        # A photo of the artist beats one of their album covers. For the rest, the service's own picture comes first.
+        got = artwork.saved(con, "artist", key) if by == "artist" else None
+        if not got and not r["image"]:
+            got = artwork.any_album(con, key) if by == "artist" else \
+                artwork.saved(con, "album", artwork.album_key(key, album)) if by in ("album", "track") and album else \
+                artwork.saved(con, by, r.get("item_id") or r.get("show_id")) if by in ("movie", "show") else None
+        if got:
+            r["image"], r["image_credit"] = got
+        elif (r["image"] or "").startswith("plex"):
             if by in ("artist", "album"):  # the picture may belong to another of the group's tracks
                 owner = con.execute("SELECT id FROM items WHERE image=? LIMIT 1", (r["image"],)).fetchone()
                 r["image"] = f"/api/image/{owner[0] if owner else some_item}"

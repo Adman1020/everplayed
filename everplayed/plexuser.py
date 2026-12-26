@@ -85,8 +85,8 @@ class Account:
             # Oldest first in slices: if a long first run is interrupted, the next one carries on from there.
             for i in range(0, len(wanted), 200):
                 part = wanted[i:i + 200]
-                meta = _details(http, token, {n["metadataItem"]["id"] for n in part})
-                shows = _details(http, token, {m["grandparentRatingKey"] for m in meta.values() if m.get("grandparentRatingKey")})
+                meta = details(http, token, {n["metadataItem"]["id"] for n in part})
+                shows = details(http, token, {m["grandparentRatingKey"] for m in meta.values() if m.get("grandparentRatingKey")})
                 for k, n in ingest.add_many(source, [_account_report(n, meta, shows) for n in part]).items():
                     counts[k] += n
         return counts
@@ -112,7 +112,7 @@ def _kind(node):
     return kind if kind in ("movie", "episode") and node.get("date") else None
 
 
-def _details(http, token, ids):
+def details(http, token, ids):
     """Plex's own details by ID. Several at a time, or one by one for any that didn't come back."""
     found, ids = {}, sorted(i for i in ids if re.fullmatch(r"[\w-]+", str(i)))
 

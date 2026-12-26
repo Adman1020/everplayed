@@ -126,6 +126,21 @@ Import in any order, as often as you like. Importing again adds only what's new.
 | **Trakt** | Upload the ZIP from Trakt's *Settings > Data > Export*. |
 | **Simkl** | Create an app in Simkl's developer settings, then enter its client ID. |
 
+## Pictures
+
+Everplayed uses the pictures Spotify and Plex send with your plays. For anything still missing, such as imported history,
+it looks in this order and keeps a small copy on your server:
+
+| | Sources |
+|---|---|
+| **Artists** | Your Plex library, then Wikimedia Commons |
+| **Albums** | Your Plex library, then the Cover Art Archive |
+| **TV** | Your Plex library, then TVmaze, then Plex |
+| **Films** | Your Plex library, then Plex (needs a Plex sign-in) |
+
+None of them needs an extra account. They see the names being looked up and your IP address, but never when you played
+anything. The most played come first, and a large library can take a day or more. Turn it off under **Settings > Pictures**.
+
 ## Good to know
 
 - **Spotify only shares your last 50 tracks.** If Everplayed is off for longer than that, plays are missed. Importing
@@ -207,4 +222,4 @@ python -m pytest
 
 ---
 
-<sub>Not affiliated with or endorsed by Spotify, Plex, Last.fm, ListenBrainz, Trakt or Simkl.</sub>
+<sub>Not affiliated with or endorsed by Spotify, Plex, Last.fm, ListenBrainz, Trakt, Simkl, MusicBrainz, Wikimedia or TVmaze.</sub>

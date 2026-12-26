@@ -4,6 +4,7 @@ import io
 import json
 import logging
 import os
+import re
 import tempfile
 import time
 from contextlib import asynccontextmanager
@@ -16,7 +17,7 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import __version__, alerts, auth, db, importers, ingest, plex, plexuser, poller, spotify, stats
+from . import __version__, alerts, artwork, auth, db, importers, ingest, plex, plexuser, poller, spotify, stats
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logging.getLogger("httpx").setLevel(logging.WARNING)
@@ -30,6 +31,7 @@ async def lifespan(_):
     stop = poller.start() if os.environ.get("EVERPLAYED_POLL", "1") != "0" else None
     if stop:
         alerts.start(stop)
+        artwork.start(stop)
     yield
     if stop:
         stop.set()
@@ -280,6 +282,26 @@ def item_image(item_id: int):
     return _image(row)
 
 
+@app.get("/api/art/{file}", dependencies=App, include_in_schema=False)
+def found_image(file: str):
+    path = artwork.folder() / file
+    if not re.fullmatch(r"[0-9a-f]{32}\.(jpg|png|webp)", file) or not path.is_file():
+        raise HTTPException(404, "No picture.")
+    return FileResponse(path, headers={"Cache-Control": "private, max-age=604800"})
+
+
+class Switch(BaseModel):
+    on: bool
+
+
+@app.post("/api/artwork", include_in_schema=False, dependencies=Web)
+def set_artwork(body: Switch):
+    db.put("artwork", body.on)
+    if body.on:
+        artwork.look_again()
+    return {"ok": True}
+
+
 # ---------- connections ----------
 
 @app.get("/api/status", dependencies=App, tags=["Status"])
@@ -295,6 +317,7 @@ def status():
         **{name: {"connected": poller.connected(name), **(db.get(f"status_{name}") or {})}
            for name in ("plex_account", "plex_shared")},
         "alerts": {"kind": (db.get("alerts") or {}).get("kind"), "error": db.get("alerts_error")},
+        "artwork": artwork.status(),
         "last_backup": db.get("last_backup"), "redirect_uri": redirect_uri(), "import": importers.job,
         "last_imports": db.get("last_imports") or {}, "listenbrainz_user": db.get("listenbrainz_user")}
     with db.read() as con:
@@ -355,16 +378,13 @@ def plex_start():
 def plex_pin():
     if not plex.check():
         return {"signed_in": False}
+    artwork.look_again()
     try:
         plexuser.signed_in()
     except (httpx.HTTPError, KeyError) as e:  # signed in all the same; these can be turned on by hand
         db.put("status_plex_account", None)
         db.note("plex_account", "error", f"Couldn't set up account history. {poller.describe(e)}")
     return {"signed_in": True}
-
-
-class Switch(BaseModel):
-    on: bool
 
 
 @app.post("/api/plex/history", include_in_schema=False, dependencies=Web)
@@ -394,6 +414,7 @@ def set_plex_shared(body: SharedServer):
         plexuser.Shared.turn_off(body.id)
         return {"ok": True}
     plexuser.Shared.turn_on(body.id)
+    artwork.look_again()
     return poller.run("plex_shared")
 
 
@@ -422,6 +443,7 @@ class PlexAddress(BaseModel):
 @app.post("/api/plex/address", include_in_schema=False, dependencies=Web)
 def plex_address(body: PlexAddress):
     plex.use_address(body.address, (body.token or "").strip() or None)
+    artwork.look_again()
     return poller.run("plex")
 
 
@@ -433,6 +455,7 @@ class PlexServer(BaseModel):
 @app.post("/api/plex/server", include_in_schema=False, dependencies=Web)
 def plex_server(body: PlexServer):
     plex.use_server(body.id, body.address)
+    artwork.look_again()
     return {"ok": True}
 
 
