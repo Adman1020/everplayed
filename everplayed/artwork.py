@@ -18,7 +18,8 @@ from . import __version__, db, plex, plexuser
 from .ingest import clean_ids, norm, norm_artist, norm_show
 
 log = logging.getLogger("everplayed")
-AGENT = {"User-Agent": f"Everplayed/{__version__}"}
+# MusicBrainz and Wikimedia ask for a way to reach whoever maintains the app.
+AGENT = {"User-Agent": f"Everplayed/{__version__} (https://github.com/Adman1020/everplayed)"}
 MB = "https://musicbrainz.org/ws/2"
 RETRY_AFTER = 90 * 86400  # look again for things that had no picture
 MAX_BYTES = 3 << 20

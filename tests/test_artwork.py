@@ -21,6 +21,7 @@ class Services:
             return httpx.Response(503)
         if host not in ("srv", "metadata.provider.plex.tv", "plex.tv"):
             assert "x-plex-token" not in r.headers
+            assert "github.com/Adman1020/everplayed" in r.headers["user-agent"]
         if host == "musicbrainz.org":
             if path.endswith("release-group"):
                 return {"release-groups": [
