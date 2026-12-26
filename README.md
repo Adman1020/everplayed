@@ -186,6 +186,10 @@ uvicorn everplayed.main:app --port 8484 --reload   # data goes in ./data
 python -m pytest
 ```
 
+## Licence
+
+[MIT](LICENSE)
+
 ---
 
 <sub>Not affiliated with or endorsed by Spotify, Plex, Last.fm, ListenBrainz, Trakt or Simkl.</sub>

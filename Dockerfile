@@ -1,6 +1,7 @@
 FROM python:3.13-slim
 LABEL org.opencontainers.image.title="Everplayed" \
-      org.opencontainers.image.description="Your own listening and watching history, from Spotify and Plex"
+      org.opencontainers.image.description="Your own listening and watching history, from Spotify and Plex" \
+      org.opencontainers.image.licenses="MIT"
 WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
