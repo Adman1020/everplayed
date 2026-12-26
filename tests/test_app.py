@@ -336,10 +336,27 @@ def test_all_music_services_together_count_once(web, outside):
     listens = [{"listened_at": s + off, "track_metadata": {"artist_name": "Band", "track_name": f"Track {i}",
                 "additional_info": {"submission_client": client}}}
                for i, s in enumerate(starts) for off, client in ((0, "lastfm importer v2"), (200, "spotify"))][::-1]
-    outside.handler = lambda r: {"payload": {"listens": [] if "max_ts" in r.url.params else listens}}
+    outside.handler = lambda r: {"payload": {"count": 6} if r.url.path.endswith("listen-count") else
+                                 {"listens": [] if "max_ts" in r.url.params else listens}}
     web.post("/api/import/listenbrainz", json={"user": "me"})
     assert finish_import()["merged"] == 6
     assert web.get("/api/totals").json()["plays"] == 3
+
+
+def test_listenbrainz_username_is_checked_then_saved(web, outside):
+    outside.handler = lambda r: httpx.Response(404, json={"code": 404})
+    r = web.post("/api/import/listenbrainz", json={"user": "typo"})
+    assert r.status_code == 400 and "no user called typo" in r.json()["detail"]
+    s = web.get("/api/status").json()
+    assert s["listenbrainz_user"] is None and not s["import"].get("name")
+
+    one = [{"listened_at": T, "track_metadata": {"artist_name": "A", "track_name": "S"}}]
+    outside.handler = lambda r: {"payload": {"count": 1} if r.url.path.endswith("listen-count") else
+                                 {"listens": [] if "max_ts" in r.url.params else one}}
+    assert web.post("/api/import/listenbrainz", json={"user": " me "}).json() == {"listens": 1}
+    assert finish_import()["total"] == 1
+    s = web.get("/api/status").json()
+    assert s["listenbrainz_user"] == "me" and s["last_imports"]["lb"]["new"] == 1 and not s["last_imports"]["lb"]["running"]
 
 
 def test_importing_again_adds_nothing(web):

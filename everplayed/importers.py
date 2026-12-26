@@ -22,13 +22,16 @@ job = {"running": False}
 _job_lock = threading.Lock()
 
 
-def start(name, work):
-    """Run one import at a time in the background. `work` yields (source, reports, skipped)."""
+def start(place, name, work, total=None):
+    """Run one import at a time in the background. `work` yields (source, reports, skipped).
+
+    `place` is the card on the Settings page it was started from, where its progress and result are shown.
+    """
     with _job_lock:
         if job.get("running"):
             raise ValueError("An import is already running.")
         job.clear()
-        job.update(running=True, name=name, read=0, new=0, merged=0, known=0, skipped=0, notes=[], error=None)
+        job.update(running=True, place=place, name=name, total=total, read=0, new=0, merged=0, known=0, skipped=0, notes=[], error=None)
 
     def go():
         try:
@@ -50,6 +53,7 @@ def start(name, work):
             job["error"] = describe(e)
             db.note("import", "error", f"{name}: {job['error']}")
         finally:
+            db.put("last_imports", (db.get("last_imports") or {}) | {place: dict(job, running=False, at=int(time.time()))})
             job["running"] = False
 
     threading.Thread(target=go, daemon=True, name="import").start()
@@ -236,7 +240,7 @@ def from_file(path, name):
             yield from work()
         finally:
             path.unlink(missing_ok=True)
-    start(name, cleanup)
+    start("file", name, cleanup)
 
 
 # ---------- straight from the service ----------
@@ -258,25 +262,32 @@ def _get(http, url, **kw):
     return r
 
 
-def from_listenbrainz(user, token=None):
+def from_listenbrainz(user):
+    """Check the username, remember it, then import. Returns how many listens there are."""
+    if not re.fullmatch(r"[^/?#]+", user):
+        raise ValueError("Enter your ListenBrainz username.")
+    with httpx.Client(timeout=30, headers=AGENT) as http:
+        r = http.get(f"https://api.listenbrainz.org/1/user/{user}/listen-count")
+    if r.status_code == 404:
+        raise ValueError(f"ListenBrainz has no user called {user}. Check the spelling.")
+    r.raise_for_status()
+    total = r.json()["payload"]["count"]
+
     def work():
-        auth = {"Authorization": f"Token {token}"} if token else {}
         before = None
-        with httpx.Client(timeout=60, headers=AGENT | auth) as http:
+        with httpx.Client(timeout=60, headers=AGENT) as http:
             while True:
                 r = _get(http, f"https://api.listenbrainz.org/1/user/{user}/listens",
                          params={"count": 1000} | ({"max_ts": before} if before else {}))
-                if r.status_code == 404:
-                    raise ValueError(f"ListenBrainz has no user called {user}.")
                 r.raise_for_status()
                 listens = r.json()["payload"]["listens"]
                 if not listens:
                     return
                 yield from _grouped(listens, listenbrainz_row)
                 before = listens[-1]["listened_at"]
-    if not re.fullmatch(r"[^/?#]+", user):
-        raise ValueError("Enter your ListenBrainz username.")
-    start(f"ListenBrainz ({user})", work)
+    start("lb", f"ListenBrainz ({user})", work, total)
+    db.put("listenbrainz_user", user)
+    return total
 
 
 def from_lastfm(user, key):
@@ -295,6 +306,7 @@ def from_lastfm(user, key):
                                      "upload a CSV instead.")
                 found = body["recenttracks"]
                 pages = int(found["@attr"]["totalPages"])
+                job["total"] = int(found["@attr"].get("total") or 0) or None
                 tracks = found.get("track") or []
                 tracks = tracks if isinstance(tracks, list) else [tracks]
                 out = []
@@ -309,7 +321,7 @@ def from_lastfm(user, key):
                 yield "lastfm", out, 0
                 page += 1
                 time.sleep(0.25)
-    start(f"Last.fm ({user})", work)
+    start("fm", f"Last.fm ({user})", work)
 
 
 SIMKL = "https://api.simkl.com"
@@ -344,7 +356,7 @@ def simkl_check():
     db.put("simkl_pending", None)
     if r.status_code != 200:
         raise ValueError("That Simkl sign-in has expired. Start it again.")
-    start("Simkl", lambda: _simkl_work(p["client_id"], body["access_token"]))
+    start("simkl", "Simkl", lambda: _simkl_work(p["client_id"], body["access_token"]))
     return True
 
 

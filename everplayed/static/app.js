@@ -287,15 +287,15 @@ async function settings() {
       <label id="ntfytoken">Access token, if your ntfy server needs one<input name="token" type="password" autocomplete="off"></label><button>Send a test and turn on</button></form></details></section>
   <h2>Bring in older history</h2>
   <p class="soft">Import as many as you like, in any order. The same play from two services is counted once, and importing again adds only what's new.</p>
-  <div id="job"></div>
   <section class="card"><h3>From a file</h3><p class="soft">Choose a ZIP, JSON or CSV file. These work:</p>
     <ul class="steps soft"><li>Spotify: “Extended streaming history” from your account's privacy page. It can take up to 30 days to arrive.</li><li>Trakt: Settings, Data, Export.</li><li>ListenBrainz: Settings, Export data.</li><li>Last.fm: a CSV made by an export tool.</li></ul>
-    <form class="stack" id="file"><label>File<input type="file" name="file" required accept=".zip,.json,.jsonl,.csv"></label><button>Import file</button></form></section>
-  <section class="card"><h3>From ListenBrainz</h3><form class="stack" id="lb"><label>Username<input name="user" required autocomplete="off"></label><button>Import</button></form></section>
+    <form class="stack" id="file"><label>File<input type="file" name="file" required accept=".zip,.json,.jsonl,.csv"></label><button>Import file</button></form><div class="job" id="job-file" role="status"></div></section>
+  <section class="card"><h3>From ListenBrainz</h3><form class="stack" id="lb"><label>Username<input name="user" required autocomplete="off"></label><p class="soft small" id="lbok" hidden>✓ Username found and saved</p>
+    <div class="bar" style="margin:0"><button class="go">Import</button><button type="button" id="lbchange" hidden>Change username</button></div></form><div class="job" id="job-lb" role="status"></div></section>
   <section class="card"><h3>From Last.fm</h3><p class="soft">Needs an API key. Since December 2026 Last.fm may only let Pro accounts read history this way. If yours is refused, use a CSV file.</p>
-    <form class="stack" id="fm"><label>Username<input name="user" required autocomplete="off"></label><label>API key<input name="key" required autocomplete="off"></label><button>Import</button></form></section>
+    <form class="stack" id="fm"><label>Username<input name="user" required autocomplete="off"></label><label>API key<input name="key" required autocomplete="off"></label><button>Import</button></form><div class="job" id="job-fm" role="status"></div></section>
   <section class="card"><h3>From Simkl</h3><p class="soft">Create an app in <a href="https://simkl.com/settings/developer/" target="_blank" rel="noopener">Simkl's developer settings</a> and enter its client ID.</p>
-    <form class="stack" id="simkl"><label>Client ID<input name="client_id" required autocomplete="off"></label><button>Sign in and import</button></form><div id="simklcode"></div></section>
+    <form class="stack" id="simkl"><label>Client ID<input name="client_id" required autocomplete="off"></label><button>Sign in and import</button></form><div id="simklcode"></div><div class="job" id="job-simkl" role="status"></div></section>
   <h2>Other apps</h2>
   <section class="card"><p class="soft">Give each app its own token to read your history or send plays. Apps that let you set a ListenBrainz server can use <code>${location.origin}</code> with a token. <a href="/docs" target="_blank">API reference</a></p>
     ${tokens.length > 0 && html`<table><thead><tr><th>App</th><th>Last used</th><th></th></tr></thead><tbody>${tokens.map(t => html`<tr><td>${t.name}</td><td>${t.last_used ? date(t.last_used) : "Never"}</td><td><button data-token="${t.id}">Delete</button></td></tr>`)}</tbody></table><p></p>`}
@@ -314,7 +314,7 @@ async function settings() {
     try { const { url } = await post("spotify/start", v); if (tab) tab.location = url; else location.href = url; } catch (e) { tab?.close(); throw e; }
   });
   form("sp2", async v => { await post("spotify/finish", v); settings(); });
-  form("file", async (_, f) => { await post("import/file", new FormData(f)); f.reset(); watch(); });
+  form("file", async (_, f) => { await post("import/file", new FormData(f)); f.reset(); await watch(); });
   form("alertform", async v => { await post("alerts", v); settings(); });
   el("alertform").kind.onchange = e => {
     const k = e.target.value;
@@ -322,8 +322,8 @@ async function settings() {
     el("alertform").url.placeholder = { ntfy: "https://ntfy.sh/a-topic-name-nobody-would-guess", discord: "https://discord.com/api/webhooks/…", webhook: "http://192.168.1.10:8123/api/webhook/everplayed" }[k];
   };
   if (el("noalerts")) el("noalerts").onclick = e => act(e.target, async () => { await api("alerts", { method: "DELETE" }); settings(); });
-  form("lb", async v => { await post("import/listenbrainz", v); watch(); });
-  form("fm", async v => { await post("import/lastfm", v); watch(); });
+  form("lb", async v => { await post("import/listenbrainz", v); lockUser(v.user.trim()); await watch(); });
+  form("fm", async v => { await post("import/lastfm", v); await watch(); });
   form("simkl", async v => {
     const got = await post("import/simkl/start", v);
     el("simklcode").innerHTML = html`<p></p><p>Open <a href="${got.url}" target="_blank" rel="noopener">Simkl</a> and approve the code <code>${got.code}</code>. The import starts by itself.</p>`;
@@ -348,16 +348,39 @@ async function settings() {
   for (const b of page.querySelectorAll("[data-off]")) b.onclick = () => confirm("Disconnect? New plays stop being recorded. Your history stays.") && act(b, async () => { await api("connections/" + b.dataset.off, { method: "DELETE" }); settings(); });
   for (const b of page.querySelectorAll("[data-token]")) b.onclick = () => confirm("Delete this token? The app using it will stop working.") && act(b, async () => { await api("tokens/" + b.dataset.token, { method: "DELETE" }); settings(); });
 
+  // Each import shows its progress and result in the card it was started from.
+  const PLACES = ["file", "lb", "fm", "simkl"];
   const job = () => {
-    const j = s.import, box = el("job");
-    if (!box || !j.name) return;
-    box.innerHTML = html`<div class="card" role="status"><h3>${j.running ? "Importing" : j.error ? "Import stopped" : "Import finished"}: ${j.name}</h3>
-      ${j.error && html`<p class="bad">${j.error}</p>`}<p>${count(j.new, "new play")}, ${num(j.merged)} matched to plays you already had, ${num(j.known)} imported before, ${num(j.skipped)} skipped.</p>
-      ${j.skipped > 0 && html`<p class="soft small">Skipped entries had no usable date, were podcasts, or were tracks played for under 30 seconds.</p>`}${j.notes.map(n => html`<p class="small">${n}</p>`)}</div>`;
+    const now = s.import;
+    for (const place of PLACES) {
+      const box = el("job-" + place), j = now.place === place ? now : s.last_imports[place];
+      if (!box) return;
+      for (const b of el(place).querySelectorAll("button:not([type=button])")) b.disabled = !!now.running;
+      if (!j) continue;
+      const done = j.total ? Math.min(100, j.read / j.total * 100) : null;
+      box.innerHTML = j.running
+        ? html`<p><strong>Importing${place === "file" ? ` ${j.name}` : ""}…</strong> ${j.read ? `${num(j.read)}${j.total ? ` of ${num(j.total)}` : ""} read, ${num(j.new)} new so far.` : "Reading your history."}</p>
+          <progress max="100" ${done === null ? "" : new Safe(`value="${done}"`)} aria-label="Import progress"></progress><p class="soft small">You can leave this page. It carries on by itself.</p>`
+        : j.error ? html`<p class="bad"><strong>Import stopped${j.at ? `, ${moment(j.at)}` : ""}.</strong> ${j.error}</p>`
+        : html`<p><strong>✓ Imported${place === "file" ? ` ${j.name}` : ""}${j.at ? `, ${moment(j.at)}` : ""}.</strong> ${count(j.new, "new play")}, ${num(j.merged)} matched to plays you already had, ${num(j.known)} imported before, ${num(j.skipped)} skipped.</p>
+          ${j.skipped > 0 && html`<p class="soft small">Skipped entries had no usable date, were podcasts, or were tracks played for under 30 seconds.</p>`}${(j.notes || []).map(n => html`<p class="small">${n}</p>`)}`;
+    }
   };
-  const watch = () => wait(1200, async () => { s.import = (await get("status")).import; job(); return !s.import.running; });
+  const refresh = async () => { const got = await get("status"); s.import = got.import; s.last_imports = got.last_imports; job(); return !s.import.running; };
+  const watch = async () => { if (!await refresh()) wait(1200, refresh); };
   job();
-  if (s.import.running) watch();
+  if (s.import.running) wait(1200, refresh);
+
+  /** A username that worked is kept and locked until "Change" is pressed. */
+  const lockUser = user => {
+    const f = el("lb"), box = f.user;
+    box.value = user || "";
+    box.readOnly = !!user;
+    f.querySelector(".go").textContent = user ? "Check for new listens" : "Import";
+    el("lbok").hidden = el("lbchange").hidden = !user;
+  };
+  lockUser(s.listenbrainz_user);
+  el("lbchange").onclick = () => { lockUser(""); el("lb").user.focus(); };
   if (px.signed_in) plexOptions(px, el("plexmore")).catch(e => { el("plexmore").innerHTML = html`<p class="bad">${e.message}</p>`; });
 }
 
@@ -383,7 +406,7 @@ async function act(button, work) {
   button.disabled = true;
   button.parentElement.querySelector(".oops")?.remove();
   try { await work(); } catch (e) { button.insertAdjacentHTML("afterend", html`<p class="bad oops" role="alert">${e.message}</p>`); }
-  button.disabled = false;
+  button.disabled = !!button.closest("section")?.querySelector("progress");
 }
 /** Repeat until `done` returns true or the page changes. */
 function wait(ms, done) {

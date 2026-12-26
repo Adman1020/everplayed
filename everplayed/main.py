@@ -291,7 +291,8 @@ def status():
         "plex": {"connected": poller.connected("plex"), "signed_in": bool(px), "server": (px or {}).get("name"),
                  "account": (px or {}).get("account"), **(db.get("status_plex") or {})},
         "alerts": {"kind": (db.get("alerts") or {}).get("kind"), "error": db.get("alerts_error")},
-        "last_backup": db.get("last_backup"), "redirect_uri": redirect_uri(), "import": importers.job}
+        "last_backup": db.get("last_backup"), "redirect_uri": redirect_uri(), "import": importers.job,
+        "last_imports": db.get("last_imports") or {}, "listenbrainz_user": db.get("listenbrainz_user")}
     with db.read() as con:
         out["log"] = [dict(r) for r in con.execute("SELECT at, source, level, message FROM log ORDER BY id DESC LIMIT 20")]
     return out
@@ -453,8 +454,7 @@ def import_file(file: UploadFile):
 
 @app.post("/api/import/listenbrainz", include_in_schema=False, dependencies=Web)
 def import_listenbrainz(body: RemoteImport):
-    importers.from_listenbrainz(body.user.strip(), (body.key or "").strip() or None)
-    return {"ok": True}
+    return {"listens": importers.from_listenbrainz(body.user.strip())}
 
 
 @app.post("/api/import/lastfm", include_in_schema=False, dependencies=Web)
