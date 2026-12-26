@@ -190,7 +190,7 @@ async function thing({ title, sub, image, tall, filter, noun, lists, row }, q) {
 const pages = {
   async ""(q) {
     const [t, s] = await Promise.all([get("totals"), get("status")]);
-    if (!t.plays && !s.spotify.connected && !s.plex.connected) {
+    if (!t.plays && !SOURCES.some(([k]) => s[k].connected)) {
       page.innerHTML = html`<div class="hero"><div><h1>Nothing recorded yet</h1><p class="soft">Connect Spotify or Plex and your plays will appear here by themselves. You can also bring in your older history.</p>
         <a class="button" href="#/settings">Connect Spotify or Plex</a></div></div>`;
       return;
@@ -249,8 +249,9 @@ const pages = {
   settings,
 };
 
-const notices = s => html`${[["spotify", "Spotify"], ["plex", "Plex"]].map(([k, name]) => s[k].connected && (s[k].error
-  ? html`<p class="notice"><strong>${name} isn't being recorded.</strong> ${s[k].error} Since ${moment(s[k].failing_since)}. <a href="#/settings">Open settings</a></p>`
+const SOURCES = [["spotify", "Spotify isn't"], ["plex", "Plex isn't"], ["plex_account", "Your Plex account history isn't"], ["plex_shared", "Some shared Plex servers aren't"]];
+const notices = s => html`${SOURCES.map(([k, name]) => s[k].connected && (s[k].error
+  ? html`<p class="notice"><strong>${name} being recorded.</strong> ${s[k].error} Since ${moment(s[k].failing_since)}. <a href="#/settings">Open settings</a></p>`
   : s[k].renew_soon && html`<p class="notice"><strong>Sign in to Spotify again before ${date(s[k].sign_in_ends)}.</strong> Spotify ends every sign-in after 180 days. <a href="#/settings">Open settings</a></p>`))}`;
 
 // ---- settings ----
@@ -287,10 +288,10 @@ async function settings() {
     <form class="stack" id="sp1"><label>Client ID<input name="client_id" required value="${sp.client_id}" autocomplete="off"></label><button class="go">Sign in to Spotify</button></form>
     ${!direct && html`<p></p><form class="stack" id="sp2"><label>Address of the page that didn't load<input name="url" required placeholder="http://127.0.0.1:8484/spotify/callback?code=…" autocomplete="off"></label><button>Finish signing in</button></form>`}
     </details></section>
-  <section class="card" id="plex"><div class="state"><h3>Plex</h3><span class="soft small">${state(px)}</span></div>
-    <p class="soft">Records music, films and TV from a Plex server you own, including plays from before today that the server remembers.</p>
+  <section class="card" id="plex"><div class="state"><h3>Plex</h3><span class="soft small">${px.connected || !s.plex_account.connected && !s.plex_shared.connected ? state(px) : "Recording without your own server"}</span></div>
+    <p class="soft">Records music, films and TV from a Plex server you own, including plays from before today that the server remembers. If you don't own one, it can record what you watch on other people's.</p>
     <div class="bar">${px.connected && html`<button data-check="plex">Check now</button>`}<button id="plexin" class="${px.signed_in ? "" : "go"}">${px.signed_in ? "Sign in again" : "Sign in to Plex"}</button>${(px.signed_in || px.connected) && html`<button data-off="plex">Disconnect</button>`}</div>
-    <div id="plexmore"></div>
+    <div id="plexmore"></div><div id="plexother"></div>
     <details id="plexdirect"><summary>Connect by address instead</summary><p class="soft">Use this if your server isn't found after signing in.</p>
     <form class="stack" id="plexaddress"><label>Server address<input name="address" required autocomplete="off" placeholder="http://192.168.1.10:32400"></label>
       <label>Plex token (only if asked for)<input name="token" type="password" autocomplete="off"></label><button>Connect</button></form></details></section>
@@ -409,18 +410,48 @@ async function settings() {
   };
   lockUser(s.listenbrainz_user);
   el("lbchange").onclick = () => { lockUser(""); el("lb").user.focus(); };
-  if (px.signed_in || px.connected) plexOptions(px, el("plexmore")).catch(e => { el("plexmore").innerHTML = html`<p class="bad">${e.message}</p>`; });
+  if (px.signed_in) plexOther(s, el("plexother")).catch(e => { el("plexother").innerHTML = html`<p class="bad">${e.message}</p>`; });
+  if (px.signed_in || px.connected) plexOptions(px, el("plexmore"), s.plex_account.connected || s.plex_shared.connected).catch(e => { el("plexmore").innerHTML = html`<p class="bad">${e.message}</p>`; });
 }
 
-async function plexOptions(px, box) {
+/** Recording without owning the server: the account's own history, and servers shared by others. */
+async function plexOther(s, box) {
+  const shared = await get("plex/shared"), a = s.plex_account, b = s.plex_shared;
+  const line = c => !c.connected ? "" : c.error ? html`<span class="bad">${c.error}</span>` : c.ok_at ? `Last checked ${moment(c.ok_at)}.` : "First check starting.";
+  const tick = (name, id, on, title, text, more) => html`<label class="tick"><input type="checkbox" name="${name}" value="${id}" ${on ? new Safe("checked") : ""}>
+    <span><strong>${title}</strong><span class="soft small">${text}</span><span class="small">${more}</span></span></label>`;
+  box.innerHTML = html`<h3 class="gap">${s.plex.connected ? "On other people's servers" : "If you don't own a server"}</h3>
+    ${tick("history", "", a.connected, "Your Plex account's watch history",
+      "Films and TV you watch on any server, including older ones. Needs “Sync My Watch State and Ratings” turned on in your Plex account settings.",
+      html`${line(a)}${a.connected && a.ok_at && !a.error && !a.has_plays && html` <span class="bad">Nothing found yet. Check that setting is on.</span>`}`)}
+    ${shared.map(v => tick("shared", v.id, v.on, v.name, "Shared with you. Music, films and TV you play on it. For plays before today, only the latest of each item.", ""))}
+    ${shared.length > 0 && html`<p class="small">${line(b)}</p>`}`;
+  for (const t of box.querySelectorAll("input")) t.onchange = async () => {
+    const all = box.querySelectorAll("input");
+    box.querySelector(".oops")?.remove();
+    all.forEach(x => { x.disabled = true; });
+    box.insertAdjacentHTML("beforeend", html`<p class="soft wait" role="status">${t.checked ? "Connecting and reading your history. The first time can take a few minutes." : "Turning off."}</p>`);
+    try {
+      await (t.name === "history" ? post("plex/history", { on: t.checked }) : post("plex/shared", { id: t.value, on: t.checked }));
+      if (box.isConnected) settings();
+    } catch (e) {
+      t.checked = !t.checked;
+      all.forEach(x => { x.disabled = false; });
+      box.querySelector(".wait").remove();
+      box.insertAdjacentHTML("beforeend", html`<p class="bad oops" role="alert">${e.message}</p>`);
+    }
+  };
+}
+
+async function plexOptions(px, box, elsewhere) {
   if (!px.connected) {
     const servers = await get("plex/servers");
     box.innerHTML = servers.length ? html`<form class="stack"><label>Server<select name="id">${servers.map(v => html`<option value="${v.id}">${v.name}</option>`)}</select></label>
       <label>Address, if it can't be found by itself<input name="address" placeholder="http://192.168.1.10:32400"></label><button class="go">Use this server</button></form>`
       : "";
-    if (!servers.length) {
+    if (!servers.length && !elsewhere) {
       const me = await get("plex/who");
-      box.innerHTML = html`<p class="notice"><strong>Plex says ${me.name} doesn't own a server.</strong> ${me.shared.length ? `It can only see ${me.shared.join(", ")}, shared by someone else. ` : ""}Your server may be linked to a different Plex account, or to none. Enter its address below and Everplayed will check.</p>`;
+      box.innerHTML = html`<p class="notice"><strong>Plex says ${me.name} doesn't own a server.</strong> If that's right, choose what to record below. If you do own one, it may be linked to a different Plex account. Connect by its address and Everplayed will check.</p>`;
       document.getElementById("plexdirect").open = true;
     }
     const f = box.querySelector("form");

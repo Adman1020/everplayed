@@ -16,7 +16,7 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import __version__, alerts, auth, db, importers, ingest, plex, poller, spotify, stats
+from . import __version__, alerts, auth, db, importers, ingest, plex, plexuser, poller, spotify, stats
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logging.getLogger("httpx").setLevel(logging.WARNING)
@@ -257,7 +257,9 @@ def delete_play(play_id: int):
 
 
 def _image(row):
-    got = row and (row[0] or "").startswith("plex:") and plex.image(row[0][5:])
+    where, _, path = ((row and row[0]) or "").partition(":")
+    kind, _, server = where.partition("@")
+    got = kind == "plex" and plex.image(path, server or None)
     if not got:
         raise HTTPException(404, "No picture.")
     return Response(got[0], media_type=got[1], headers={"Cache-Control": "private, max-age=604800"})
@@ -290,10 +292,14 @@ def status():
                     "renew_soon": bool(ends and ends < now + 21 * 86400), **(db.get("status_spotify") or {})},
         "plex": {"connected": poller.connected("plex"), "signed_in": bool((px or {}).get("token")), "server": (px or {}).get("name"),
                  "account": (px or {}).get("account"), **(db.get("status_plex") or {})},
+        **{name: {"connected": poller.connected(name), **(db.get(f"status_{name}") or {})}
+           for name in ("plex_account", "plex_shared")},
         "alerts": {"kind": (db.get("alerts") or {}).get("kind"), "error": db.get("alerts_error")},
         "last_backup": db.get("last_backup"), "redirect_uri": redirect_uri(), "import": importers.job,
         "last_imports": db.get("last_imports") or {}, "listenbrainz_user": db.get("listenbrainz_user")}
     with db.read() as con:
+        out["plex_account"]["has_plays"] = con.execute("SELECT 1 FROM events WHERE source=? LIMIT 1",
+                                                       (plexuser.Account.source(),)).fetchone() is not None
         out["log"] = [dict(r) for r in con.execute("SELECT at, source, level, message FROM log ORDER BY id DESC LIMIT 20")]
     return out
 
@@ -333,8 +339,10 @@ def check_now(name: str):
 def disconnect(name: str):
     if name not in poller.MODULES:
         raise HTTPException(404, "No such connection.")
-    db.put(name, None)
-    db.put(f"status_{name}", None)
+    # Both of the other Plex routes use the same sign-in.
+    for n in ("plex", "plex_account", "plex_shared") if name == "plex" else (name,):
+        db.put(n, None)
+        db.put(f"status_{n}", None)
     return {"ok": True}
 
 
@@ -345,7 +353,48 @@ def plex_start():
 
 @app.get("/api/plex/pin", include_in_schema=False, dependencies=Web)
 def plex_pin():
-    return {"signed_in": plex.check()}
+    if not plex.check():
+        return {"signed_in": False}
+    try:
+        plexuser.signed_in()
+    except (httpx.HTTPError, KeyError) as e:  # signed in all the same; these can be turned on by hand
+        db.put("status_plex_account", None)
+        db.note("plex_account", "error", f"Couldn't set up account history. {poller.describe(e)}")
+    return {"signed_in": True}
+
+
+class Switch(BaseModel):
+    on: bool
+
+
+@app.post("/api/plex/history", include_in_schema=False, dependencies=Web)
+def plex_history(body: Switch):
+    if not body.on:
+        db.put("plex_account", None)
+        db.put("status_plex_account", None)
+        return {"ok": True}
+    plexuser.Account.turn_on()
+    return poller.run("plex_account")
+
+
+@app.get("/api/plex/shared", include_in_schema=False, dependencies=Web)
+def plex_shared():
+    on = db.get("plex_shared") or {}
+    found = {s["id"]: s["name"] for s in plex.servers(owned=False)}
+    return [{"id": i, "name": n, "on": i in on} for i, n in ({k: v["name"] for k, v in on.items()} | found).items()]
+
+
+class SharedServer(Switch):
+    id: str
+
+
+@app.post("/api/plex/shared", include_in_schema=False, dependencies=Web)
+def set_plex_shared(body: SharedServer):
+    if not body.on:
+        plexuser.Shared.turn_off(body.id)
+        return {"ok": True}
+    plexuser.Shared.turn_on(body.id)
+    return poller.run("plex_shared")
 
 
 @app.get("/api/plex/servers", include_in_schema=False, dependencies=Web)

@@ -54,7 +54,7 @@ def _where(kind=None, start=None, end=None, artist=None, album=None, show_id=Non
 def picture(row):
     image = row.pop("image", None)
     row["image"] = (f"/api/image/{row['item_id']}" if row.get("item_id") else f"/api/image/show/{row['show_id']}") \
-        if image and image.startswith("plex:") else image
+        if image and image.startswith("plex") else image
     return row
 
 
@@ -113,7 +113,7 @@ def top(con, by, limit=20, **f):
     out = []
     for r in map(dict, rows):
         some_item = r.pop("_any")
-        if (r["image"] or "").startswith("plex:"):
+        if (r["image"] or "").startswith("plex"):
             if by in ("artist", "album"):  # the picture may belong to another of the group's tracks
                 owner = con.execute("SELECT id FROM items WHERE image=? LIMIT 1", (r["image"],)).fetchone()
                 r["image"] = f"/api/image/{owner[0] if owner else some_item}"

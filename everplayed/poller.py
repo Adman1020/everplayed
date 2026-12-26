@@ -6,17 +6,21 @@ import time
 
 import httpx
 
-from . import db, plex, spotify
+from . import db, plex, plexuser, spotify
 
 log = logging.getLogger("everplayed")
 EVERY = {"spotify": int(os.environ.get("SPOTIFY_MINUTES", 5)) * 60, "plex": int(os.environ.get("PLEX_MINUTES", 5)) * 60}
-MODULES = {"spotify": spotify, "plex": plex}
+EVERY["plex_account"] = EVERY["plex_shared"] = EVERY["plex"]
+MODULES = {"spotify": spotify, "plex": plex, "plex_account": plexuser.Account, "plex_shared": plexuser.Shared}
+LABELS = {"spotify": "Spotify", "plex": "Plex", "plex_account": "Plex account history", "plex_shared": "Shared Plex servers"}
 _locks = {name: threading.Lock() for name in MODULES}
 _next = dict.fromkeys(MODULES, 0.0)
 
 
 def connected(name):
     cfg = db.get(name)
+    if name in ("plex_account", "plex_shared"):
+        return bool(cfg and (db.get("plex") or {}).get("token"))
     return bool(cfg and (name != "plex" or cfg.get("url")))
 
 

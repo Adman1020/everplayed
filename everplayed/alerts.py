@@ -12,13 +12,15 @@ import httpx
 from . import db, poller, spotify
 
 log = logging.getLogger("everplayed")
-NAMES = {"spotify": "Spotify", "plex": "Plex"}
+NAMES = poller.LABELS
 GRACE = 30 * 60        # short outages, such as a Plex restart, aren't worth a message
 STUCK = 60 * 60        # no completed check for this long counts as broken too
 REMIND = 24 * 3600
 RENEW_DAYS = (14, 3, 1)
 IF_DOWN = {"spotify": "Spotify only remembers your last 50 tracks, so fix this soon to avoid a gap.",
-           "plex": "Plays will be picked up from the server's history once it works again."}
+           "plex": "Plays will be picked up from the server's history once it works again.",
+           "plex_account": "Plays will be picked up from your Plex account once it works again.",
+           "plex_shared": "Only the latest play of each item can be picked up later, so repeats may be missed."}
 started = time.time()
 
 
@@ -101,9 +103,9 @@ def due(state, now):
             ready = s.get("sign_in") or now - since >= GRACE
             if ready and (not sent or now - sent >= REMIND):
                 at = time.strftime("%d %b %H:%M", time.localtime(since))
-                yield f"{label} isn't being recorded", f"{why} Failing since {at}. {IF_DOWN[name]}", "down", {name: now}
+                yield f"{label} {'aren' if name == 'plex_shared' else 'isn'}'t being recorded", f"{why} Failing since {at}. {IF_DOWN[name]}", "down", {name: now}
         elif sent:
-            yield f"{label} is being recorded again", "The connection is working.", "up", {name: None}
+            yield f"{label} {'are' if name == 'plex_shared' else 'is'} being recorded again", "The connection is working.", "up", {name: None}
 
     ends = spotify.expires_at()
     if ends and ends > now:

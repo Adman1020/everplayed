@@ -20,7 +20,8 @@ Sign in to Spotify and Plex once. Everything you play is recorded from then on.
 Services that track what you play keep moving history and API access behind a subscription. Everplayed keeps yours in
 one file on your own machine, with an open API, so that can't happen to it.
 
-- **Records by itself.** Music from Spotify and Plex, films and TV from Plex. Nothing to install in either, and no Plex Pass.
+- **Records by itself.** Music from Spotify and Plex, films and TV from Plex. Nothing to install in either, no Plex Pass,
+  and you don't need to own the Plex server.
 - **Brings your past with you.** Imports from Spotify, Last.fm, ListenBrainz, Trakt and Simkl.
 - **Counts each play once**, even when several services report it.
 - **Shows it clearly.** Every artist, album, track, film and show has its own page, with plays over time.
@@ -73,11 +74,24 @@ Then open `http://<your server>:8484`, choose a password, and go to **Settings**
 
 ### Plex
 
-Choose **Sign in to Plex**. You need to own the server, because only its owner can read play history. The first check
-brings in everything the server remembers.
+Choose **Sign in to Plex**. What happens next depends on whether you own the server.
+
+**You own it.** Everplayed reads the server's own play log, and the first check brings in everything it remembers.
 
 If your server isn't found, choose **Connect by address instead** and enter its home network address, such as
 `http://192.168.1.10:32400`. This doesn't depend on plex.tv, and it tells you what's wrong if it can't connect.
+
+**You don't own it,** or you also watch on other people's servers. There are two ways to record your own plays, and you
+can use both. A play found by both counts once.
+
+| | Your Plex account's watch history | A server shared with you |
+|---|---|---|
+| Records | Films and TV, on any server | Music, films and TV on that server |
+| Plays from before today | Yes, as far back as Plex kept them | Only the latest play of each item |
+| Needs | "Sync My Watch State and Ratings" turned on in your Plex account settings | The server to be reachable |
+| Limits | Uses an undocumented part of Plex, which could change | If you play something twice between two checks, it counts once |
+
+Account history starts by itself if you don't own a server. Turn on shared servers under **Settings > Plex**.
 
 ### Spotify
 

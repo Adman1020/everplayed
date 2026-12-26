@@ -221,6 +221,8 @@ class FakePlex:
             return {"id": 5, "code": "abc"}
         if path == "/api/v2/pins/5":
             return {"authToken": "ACCOUNT"}
+        if path == "/api/v2/user":
+            return {"uuid": "owner-uuid", "username": "me"}
         if path == "/api/v2/resources":
             return [{"clientIdentifier": "M1", "name": "Tower", "provides": "server", "owned": True, "accessToken": "SERVER",
                      "connections": [{"uri": "https://x.plex.direct:32400", "address": "192.168.1.5", "port": 32400, "local": True}]},
@@ -289,7 +291,7 @@ def test_plex_and_trakt_agree(web, outside, plexed):
 def direct(web, outside, claimed=True, accepts=("OWNER",), **body):
     def handler(r):
         if r.url.host == "plex.tv":
-            return [] if r.url.path.endswith("resources") else {"username": "me"}
+            return [] if r.url.path.endswith("resources") else {"username": "me", "uuid": "u1"}
         if r.url.path == "/identity":
             assert "x-plex-token" not in r.headers
             return {"MediaContainer": {"machineIdentifier": "M9", "claimed": claimed}}
@@ -307,7 +309,7 @@ def test_plex_by_address_without_plex_tv(web, outside):
     db.put("plex", {"token": "OWNER"})
     assert direct(web, outside).json()["error"] is None
     assert web.get("/api/plex/servers").json() == []
-    assert web.get("/api/plex/who").json() == {"name": "me", "shared": []}
+    assert web.get("/api/plex/who").json() == {"uuid": "u1", "name": "me", "shared": []}
     assert web.get("/api/totals").json()["movie"] == 1
     s = web.get("/api/status").json()["plex"]
     assert s["connected"] and s["server"] == "Tower"

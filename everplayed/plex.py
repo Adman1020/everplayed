@@ -82,22 +82,22 @@ def who() -> dict:
         shared = http.get(f"{TV}/resources", headers=h)
         shared.raise_for_status()
     u = r.json()
-    return {"name": u.get("username") or u.get("title") or u.get("email"),
+    return {"uuid": u["uuid"], "name": u.get("username") or u.get("title") or u.get("email"),
             "shared": [s["name"] for s in shared.json()
                        if "server" in (s.get("provides") or "").split(",") and not s.get("owned")]}
 
 
-def servers() -> list:
-    """Plex servers plex.tv says this account owns. Only owners can read play history."""
+def servers(owned=True) -> list:
+    """Plex servers plex.tv says this account owns, or those shared with it. Only owners can read the play log."""
     with client() as http:
         r = http.get(f"{TV}/resources", params={"includeHttps": 1}, headers=headers(db.get("plex")["token"]))
         r.raise_for_status()
     return [{"id": s["clientIdentifier"], "name": s["name"], "token": s.get("accessToken"),
              "connections": s.get("connections", [])}
-            for s in r.json() if "server" in (s.get("provides") or "").split(",") and s.get("owned")]
+            for s in r.json() if "server" in (s.get("provides") or "").split(",") and bool(s.get("owned")) == owned]
 
 
-def _reachable(server, manual=None):
+def reachable(server, manual=None, away_first=False):
     if manual:
         candidates = [manual.rstrip("/")]
     else:
@@ -105,7 +105,9 @@ def _reachable(server, manual=None):
         away = [c for c in server["connections"] if not c.get("local") and not c.get("relay")]
         # Secure address first. Routers often block plex.direct names, so fall back to plain HTTP at home only.
         candidates = [c["uri"] for c in local] + [f"http://{c['address']}:{c['port']}" for c in local]
-        candidates += [c["uri"] for c in away if c["uri"].startswith("https://")]
+        remote = [c["uri"] for c in away if c["uri"].startswith("https://")]
+        candidates = remote + candidates if away_first else candidates + remote
+        candidates += [c["uri"] for c in server["connections"] if c.get("relay") and c["uri"].startswith("https://")]
     with client(6) as http:
         for url in candidates:
             try:
@@ -121,7 +123,7 @@ def use_server(server_id, manual=None):
     server = next((s for s in servers() if s["id"] == server_id), None)
     if not server:
         raise ValueError("That server isn't on your Plex account.")
-    url = _reachable(server, manual)
+    url = reachable(server, manual)
     if not url:
         raise ValueError(f"Can't reach {server['name']} from here. Enter its address, such as http://192.168.1.10:32400.")
     cfg = {"token": db.get("plex")["token"], "server": server_id, "name": server["name"], "url": url,
@@ -179,12 +181,15 @@ def accounts() -> list:
             for a in r.json()["MediaContainer"].get("Account", []) if a["id"]]
 
 
-def _guids(meta):
+def guids(meta):
     out = {}
     for g in meta.get("Guid") or []:
         m = re.match(r"(imdb|tmdb|tvdb)://(.+)", g.get("id", ""))
         if m:
             out[m[1]] = m[2]
+    own = re.match(r"plex://(?:movie|episode|show)/(\w+)", meta.get("guid") or "")
+    if own:
+        out["plex"] = own[1]  # the same on every server and in the account's history
     return out
 
 
@@ -221,14 +226,14 @@ def to_report(h, meta):
     own = meta.get(_rating_key(h) or "", {})
     year = own.get("year") or (h.get("originallyAvailableAt") or "")[:4]
     r = {"kind": kind, "title": h.get("title"), "played_at": int(h["viewedAt"]), "source_id": h["historyKey"],
-         "duration_ms": own.get("duration"), "ids": _guids(own), "raw": h}
+         "duration_ms": own.get("duration"), "ids": guids(own), "raw": h}
     if kind == "track":
         r |= {"artist": own.get("originalTitle") or h.get("originalTitle") or h.get("grandparentTitle"),
               "album": h.get("parentTitle"), "image": _thumb(h.get("parentThumb") or h.get("thumb")), "ids": {}}
     elif kind == "episode":
         show = meta.get(_rating_key(h, "grandparent") or "", {})
         r |= {"show": h.get("grandparentTitle"), "season": h.get("parentIndex"), "episode": h.get("index"),
-              "show_ids": _guids(show), "show_year": show.get("year"), "show_image": _thumb(h.get("grandparentThumb"))}
+              "show_ids": guids(show), "show_year": show.get("year"), "show_image": _thumb(h.get("grandparentThumb"))}
     else:
         r |= {"year": int(year) if year else None, "image": _thumb(h.get("thumb"))}
     return r
@@ -277,20 +282,20 @@ def _find_again(cfg):
         return
     try:
         server = next((s for s in servers() if s["id"] == cfg["server"]), None)
-        url = server and _reachable(server, cfg.get("manual"))
+        url = server and reachable(server, cfg.get("manual"))
         if url:
             db.put("plex", dict(cfg, url=url, server_token=server["token"]))
     except (httpx.HTTPError, ValueError, KeyError):
         pass
 
 
-def image(path):
-    cfg = db.get("plex")
+def image(path, server=None):
+    cfg = (db.get("plex_shared") or {}).get(server) if server else db.get("plex")
     if not cfg or not cfg.get("url") or not re.fullmatch(r"/library/[\w/.-]+", path) or ".." in path:
         return None
     with client(15) as http:
         r = http.get(f"{cfg['url']}/photo/:/transcode",
                      params={"width": 300, "height": 450, "minSize": 1, "url": path},
-                     headers=headers(cfg["server_token"]))
+                     headers=headers(cfg["token"] if server else cfg["server_token"]))
     kind = r.headers.get("content-type", "")
     return (r.content, kind) if r.status_code == 200 and kind.startswith("image/") else None
