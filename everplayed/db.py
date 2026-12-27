@@ -63,6 +63,17 @@ def path() -> Path:
     return DATA_DIR / "everplayed.db"
 
 
+def _upgrade(con):
+    """Bring an older database up to date. Each step runs once."""
+    if con.execute("PRAGMA user_version").fetchone()[0] < 2:
+        # The first Netflix imports recorded episodes of shows with no name as films called ": Episode 1".
+        con.execute("BEGIN IMMEDIATE")
+        con.execute("UPDATE plays SET hidden=1 WHERE item_id IN (SELECT id FROM items WHERE kind='movie' AND ltrim(title) LIKE ':%')"
+                    " AND NOT EXISTS(SELECT 1 FROM events e WHERE e.play_id=plays.id AND e.source NOT LIKE 'netflix%')")
+        con.execute("PRAGMA user_version=2")
+        con.execute("COMMIT")
+
+
 def connect() -> sqlite3.Connection:
     p = path()
     first = str(p) not in _ready
@@ -75,7 +86,7 @@ def connect() -> sqlite3.Connection:
     if first:
         con.execute("PRAGMA journal_mode=WAL")
         con.executescript(SCHEMA)
-        con.execute("PRAGMA user_version=1")
+        _upgrade(con)
         os.chmod(p, 0o600)  # holds Spotify and Plex sign-ins
         _ready.add(str(p))
     return con

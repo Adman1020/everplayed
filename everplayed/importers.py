@@ -202,6 +202,10 @@ def _streaming_csv(text, profile):
         head = [c.strip().lower() for c in next(csv.reader([lines[skip]]), [])]
         read = streaming.recognise(head)
         if read:
+            blank = sum(streaming.nameless(row[head.index("title")]) for row in csv.reader(lines[skip + 1:]) if len(row) == len(head))
+            if blank:
+                job["notes"].append(f"{blank} entries were left out because Netflix no longer gives the show's name, "
+                                    "only something like “: Episode 1”.")
             rows = [dict(zip(head, row, strict=False)) for row in csv.reader(io.StringIO("\n".join(lines[skip + 1:]))) if len(row) == len(head)]
             return read(rows, profile) if rows else ("none", [], 0)
 

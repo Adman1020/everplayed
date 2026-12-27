@@ -139,3 +139,23 @@ def test_prime_from_amazon(web):  # noqa: F811
 def test_unreadable_prime_file_names_its_columns(web):  # noqa: F811
     upload(web, "p.csv", b"Title,Seconds Viewed,When\nHeat,9000,x\n")
     assert "title, seconds viewed, when" in finish_import()["error"]
+
+
+def test_netflix_shows_without_a_name_are_left_out(web):  # noqa: F811
+    upload(web, "NetflixViewingHistory.csv", b'Title,Date\n": Episode 1","25/03/2018"\n": Season 2: Pilot","24/03/2018"\n"Heat","23/03/2018"\n')
+    job = finish_import()
+    assert (job["new"], job["skipped"]) == (1, 2) and "2 entries" in job["notes"][0]
+    assert [p["title"] for p in history(web)] == ["Heat"]
+
+
+def test_nameless_shows_already_imported_are_tidied_away(add, plays):
+    from everplayed import db
+    from .conftest import T
+    film = {"kind": "movie", "played_at": T}
+    add("netflix-list", film | {"title": ": Episode 1"}, film | {"title": "Heat"})
+    add("trakt", film | {"title": ": Real Film"})
+    with db.read() as con:
+        con.execute("PRAGMA user_version=1")
+    db._ready.clear()
+    assert plays() == 2 and plays("SELECT COUNT(*) FROM plays") == 3
+    assert plays("PRAGMA user_version") == 2

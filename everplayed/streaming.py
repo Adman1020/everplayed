@@ -158,9 +158,14 @@ def _reports(rows, dates, what, seconds=lambda r: None):
             for s in kept], len(rows) - len(kept)
 
 
+def nameless(title):
+    """Netflix blanks the name of some shows it no longer has, leaving ": Episode 1" or ": Season 2: Pilot"."""
+    return title.lstrip().startswith(":")
+
+
 def _what(title):
     title = (title or "").strip()
-    if not title:
+    if not title or nameless(title):
         return None
     return {"kind": "episode"} | ep if (ep := split_title(title)) else {"kind": "movie", "title": title}
 
