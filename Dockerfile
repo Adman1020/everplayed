@@ -8,7 +8,8 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY everplayed ./everplayed
 COPY entrypoint.sh /entrypoint.sh
 RUN chmod 755 /entrypoint.sh && python -m compileall -q everplayed
-ENV EVERPLAYED_DATA=/data PYTHONUNBUFFERED=1 HOME=/tmp
+ARG BUILD=
+ENV EVERPLAYED_BUILD=$BUILD EVERPLAYED_DATA=/data PYTHONUNBUFFERED=1 HOME=/tmp
 VOLUME /data
 EXPOSE 8484
 HEALTHCHECK --interval=60s --timeout=10s --start-period=20s \

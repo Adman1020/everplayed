@@ -14,7 +14,7 @@ from typing import Any, Literal
 
 import httpx
 from fastapi import Depends, FastAPI, Form, HTTPException, Query, Request, Response, UploadFile
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -23,6 +23,7 @@ from . import __version__, alerts, artwork, auth, db, importers, ingest, jellyfi
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logging.getLogger("httpx").setLevel(logging.WARNING)
 STATIC = Path(__file__).parent / "static"
+BUILD = re.sub(r"\W", "", os.environ.get("EVERPLAYED_BUILD", ""))[:7] or "dev"  # the commit the image was made from
 PUBLIC_URL = os.environ.get("PUBLIC_URL", "").rstrip("/")
 
 
@@ -62,6 +63,8 @@ async def harden(request: Request, call_next):
     if not request.url.path.startswith("/docs"):
         r.headers["Content-Security-Policy"] = ("default-src 'self'; img-src 'self' https: data:; "
                                                 "style-src 'self' 'unsafe-inline'; frame-ancestors 'none'")
+    if request.url.path.startswith("/static/"):
+        r.headers["Cache-Control"] = "no-cache"  # browsers must ask, or they show the old page after an update
     if request.url.path.startswith("/api/") and "cache-control" not in r.headers:
         r.headers["Cache-Control"] = "no-store"
     return r
@@ -311,6 +314,7 @@ def status():
     sp, px = db.get("spotify"), db.get("plex")
     now, ends = time.time(), spotify.expires_at()
     out = {
+        "build": BUILD,
         "spotify": {"connected": bool(sp), "client_id": (sp or {}).get("client_id"), "sign_in_ends": ends,
                     "renew_soon": bool(ends and ends < now + 21 * 86400), **(db.get("status_spotify") or {})},
         "plex": {"connected": poller.connected("plex"), "signed_in": bool((px or {}).get("token")), "server": (px or {}).get("name"),
@@ -654,7 +658,9 @@ def health():
 @app.get("/", include_in_schema=False)
 @app.get("/spotify/callback", include_in_schema=False)  # the page itself completes the sign-in
 def page():
-    return FileResponse(STATIC / "index.html", headers={"Cache-Control": "no-cache"})
+    # The build in each address makes a browser fetch the page's files again after an update.
+    text = (STATIC / "index.html").read_text(encoding="utf-8").replace("v=BUILD", f"v={BUILD}")
+    return HTMLResponse(text, headers={"Cache-Control": "no-cache"})
 
 
 @app.get("/sw.js", include_in_schema=False)  # has to be at the top level to cover the whole app

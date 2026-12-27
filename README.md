@@ -231,7 +231,8 @@ Set these as environment variables.
 | `PUBLIC_URL` | | Your https address, if you have one |
 | `SPOTIFY_MINUTES`, `PLEX_MINUTES`, `JELLYFIN_MINUTES` | 5 | Minutes between checks |
 
-**Updating:** `docker compose pull`, then `docker compose up -d`.
+**Updating:** `docker compose pull`, then `docker compose up -d`. The version at the bottom of Settings should match the
+latest commit here.
 
 **Backups:** a copy is made every night in the `backups` folder, and the last 14 are kept. They're on the same disk as
 the original, so copy them somewhere else too. To restore, stop Everplayed, delete `everplayed.db-wal` and

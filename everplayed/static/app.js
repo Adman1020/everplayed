@@ -361,7 +361,8 @@ async function settings() {
     <div class="bar"><a class="button" href="/api/export?format=csv">Download as CSV</a><a class="button" href="/api/export?format=json">Download as JSON</a></div></section>
   <section class="card"><h3>Password</h3><form class="stack" id="pw"><label>Current password<input type="password" name="current" required autocomplete="current-password"></label><label>New password<input type="password" name="password" required minlength="8" autocomplete="new-password"></label><button>Change password</button></form>
     <div class="bar"><button id="out">Sign out</button></div></section>
-  ${s.log.length > 0 && html`<h2>Activity</h2><div class="card scroll"><table><tbody>${s.log.map(l => html`<tr><td class="soft">${moment(l.at)}</td><td>${l.source}</td><td>${l.message}</td></tr>`)}</tbody></table></div>`}`;
+  ${s.log.length > 0 && html`<h2>Activity</h2><div class="card scroll"><table><tbody>${s.log.map(l => html`<tr><td class="soft">${moment(l.at)}</td><td>${l.source}</td><td>${l.message}</td></tr>`)}</tbody></table></div>`}
+  <p class="soft small">Version ${s.build === "dev" ? "dev" : html`<a href="https://github.com/Adman1020/everplayed/commit/${s.build}" target="_blank" rel="noopener">${s.build}</a>`}</p>`;
 
   showInstall();
   const el = id => document.getElementById(id);

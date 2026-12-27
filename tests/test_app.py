@@ -500,3 +500,12 @@ def test_app_can_be_installed():
         assert got.headers["content-type"] == "image/png" and icon["sizes"] == f"{size}x{size}"
     worker = c.get("/sw.js")
     assert worker.headers["content-type"].startswith("text/javascript") and worker.headers["cache-control"] == "no-cache"
+
+
+def test_browsers_pick_up_a_new_version(web, monkeypatch):
+    monkeypatch.setattr(main, "BUILD", "abc1234")
+    page = web.get("/")
+    assert "/static/app.js?v=abc1234" in page.text and "/static/style.css?v=abc1234" in page.text
+    assert page.headers["cache-control"] == "no-cache"
+    assert web.get("/static/app.js?v=abc1234").headers["cache-control"] == "no-cache"
+    assert web.get("/api/status").json()["build"] == "abc1234"
