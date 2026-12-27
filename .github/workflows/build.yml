@@ -30,8 +30,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Build
+        env:  # from the repository's Settings > Secrets and variables > Actions; services left out don't show a button
+          GOOGLE_ID: ${{ vars.GOOGLE_ID }}
+          GOOGLE_SECRET: ${{ secrets.GOOGLE_SECRET }}
+          ONEDRIVE_ID: ${{ vars.ONEDRIVE_ID }}
+          DROPBOX_ID: ${{ vars.DROPBOX_ID }}
         run: |
           docker build --pull -t everplayed:test --build-arg "BUILD=$GITHUB_SHA" \
+            --build-arg "GOOGLE_ID=$GOOGLE_ID" --build-arg "GOOGLE_SECRET=$GOOGLE_SECRET" \
+            --build-arg "ONEDRIVE_ID=$ONEDRIVE_ID" --build-arg "DROPBOX_ID=$DROPBOX_ID" \
             --label "org.opencontainers.image.revision=$GITHUB_SHA" \
             --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" .
       - name: Start it as Unraid would and check it answers
@@ -45,6 +52,7 @@ jobs:
           curl -fsS localhost:8484/ | grep -q "app.js?v=${GITHUB_SHA::7}"
           test "$(docker exec smoke stat -c %u:%g /data/everplayed.db)" = 99:100
           test "$(docker exec smoke cat /proc/1/status | awk '/^Uid/{print $2}')" = 99
+          docker exec smoke test -f /app/everplayed/BACKUP-README.md
           docker exec smoke date +%Z | grep -qE 'GMT|BST'
           docker restart smoke && sleep 3 && curl -fsS --retry 10 --retry-all-errors --retry-delay 1 localhost:8484/health
       - name: Publish

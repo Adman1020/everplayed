@@ -66,11 +66,12 @@ def run(name):
             message = describe(e)
             if status.get("error") != message:
                 db.note(name, "error", message)
-            status = dict(status, error=message, failing_since=status.get("failing_since") or now,
+            status = dict(status, running=False, error=message, failing_since=status.get("failing_since") or now,
                           sign_in=isinstance(e, spotify.NeedsSignIn))
+            _next[name] = time.time() + getattr(MODULES[name], "retry", EVERY[name])
             wait = getattr(getattr(e, "response", None), "headers", {}).get("retry-after", "")
             if wait.isdigit():
-                _next[name] = time.time() + max(int(wait), EVERY[name])
+                _next[name] = max(_next[name], time.time() + int(wait))
             if not isinstance(e, (httpx.HTTPError, ValueError, spotify.NeedsSignIn)):
                 log.exception("%s poll failed", name)
         db.put(f"status_{name}", status)
@@ -82,7 +83,11 @@ def _loop(stop):
         try:
             for name in list(MODULES):
                 if connected(name) and _due(name) and not (db.get(f"status_{name}") or {}).get("sign_in"):
-                    run(name)
+                    if name.startswith("cloud_"):  # a long upload mustn't hold up recording
+                        _next[name] = time.time() + 3600
+                        threading.Thread(target=run, args=(name,), daemon=True, name=name).start()
+                    else:
+                        run(name)
             today = time.strftime("%Y-%m-%d")
             if time.localtime().tm_hour >= 3 and db.get("last_backup") != today:
                 db.put("last_backup", today)
@@ -98,5 +103,9 @@ def _loop(stop):
 
 def start():
     stop = threading.Event()
+    for name in MODULES:  # nothing can still be running from before a restart
+        status = db.get(f"status_{name}") or {}
+        if status.pop("running", None):
+            db.put(f"status_{name}", status)
     threading.Thread(target=_loop, args=(stop,), daemon=True, name="poller").start()
     return stop

@@ -247,6 +247,8 @@ def from_file(path, name, profile=None):
     def work():
         if zipfile.is_zipfile(path):
             with zipfile.ZipFile(path) as z:
+                if (z.NameToInfo.get("manifest.json") and b'"everplayed-backup"' in z.read("manifest.json")):
+                    raise ValueError("This is an Everplayed backup. Use Restore, under Backups.")
                 for info in sorted(z.infolist(), key=lambda i: i.filename):
                     low = info.filename.lower()
                     if info.is_dir() or not low.endswith((".json", ".jsonl", ".csv")) or info.file_size > MAX_MEMBER:

@@ -6,7 +6,9 @@ import logging
 import mimetypes
 import os
 import re
+import shutil
 import tempfile
+import threading
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -17,8 +19,9 @@ from fastapi import Depends, FastAPI, Form, HTTPException, Query, Request, Respo
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
+from starlette.background import BackgroundTask
 
-from . import __version__, alerts, artwork, auth, db, importers, ingest, jellyfin, plex, plexuser, poller, repair, spotify, stats, sync
+from . import __version__, alerts, artwork, auth, cloud, db, importers, ingest, jellyfin, plex, plexuser, poller, portable, repair, spotify, stats, sync
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logging.getLogger("httpx").setLevel(logging.WARNING)
@@ -326,6 +329,7 @@ def status():
                   **(db.get(f"status_{name}") or {})} for name in jellyfin.NAMES},
         "alerts": {"kind": (db.get("alerts") or {}).get("kind"), "error": db.get("alerts_error")},
         "artwork": artwork.status(),
+        "cloud": cloud.status(),
         "last_backup": db.get("last_backup"), "redirect_uri": redirect_uri(), "import": importers.job,
         "last_imports": db.get("last_imports") or {}, "listenbrainz_user": db.get("listenbrainz_user")}
     with db.read() as con:
@@ -512,6 +516,72 @@ def set_alerts(body: Alerts):
 def stop_alerts():
     db.put("alerts", None)
     db.put("alerts_error", None)
+    return {"ok": True}
+
+
+# ---------- backups ----------
+
+def _temporary(prefix):
+    fd, tmp = tempfile.mkstemp(prefix=prefix, suffix=".zip", dir=db.DATA_DIR)
+    os.close(fd)
+    return Path(tmp)
+
+
+@app.get("/api/backup", include_in_schema=False, dependencies=Web)
+def download_backup():
+    path = _temporary("download-")
+    try:
+        portable.create(path)
+    except BaseException:
+        path.unlink(missing_ok=True)
+        raise
+    return FileResponse(path, media_type="application/zip", filename=portable.name(), background=BackgroundTask(path.unlink, missing_ok=True))
+
+
+@app.post("/api/restore", include_in_schema=False, dependencies=Web)
+def restore_backup(file: UploadFile):
+    path = _temporary("upload-")
+    try:
+        with open(path, "wb") as out:
+            shutil.copyfileobj(file.file, out, 1 << 20)
+        return portable.restore(path)
+    finally:
+        path.unlink(missing_ok=True)
+
+
+def _cloud(key):
+    service = cloud.SERVICES.get(key)
+    if not service or not service.available():
+        raise HTTPException(404, "That service isn't set up in this copy of Everplayed.")
+    return service
+
+
+class CloudCode(BaseModel):
+    code: str = Field("", max_length=500)
+
+
+@app.post("/api/cloud/{key}/start", include_in_schema=False, dependencies=Web)
+def cloud_start(key: str):
+    return _cloud(key).begin()
+
+
+@app.post("/api/cloud/{key}/finish", include_in_schema=False, dependencies=Web)
+def cloud_finish(key: str, body: CloudCode):
+    service = _cloud(key)
+    if not service.finish(body.code):
+        return {"signed_in": False}
+    cloud_now(key)
+    return {"signed_in": True}
+
+
+@app.post("/api/cloud/{key}/now", include_in_schema=False, dependencies=Web)
+def cloud_now(key: str):
+    """Back up now. It can take a while, so it carries on in the background."""
+    name = _cloud(key).name
+    if not poller.connected(name):
+        raise HTTPException(404, "Not connected.")
+    db.put(f"status_{name}", (db.get(f"status_{name}") or {}) | {"running": True})
+    threading.Thread(target=poller.run, args=(name,), daemon=True, name=name).start()
     return {"ok": True}
 
 

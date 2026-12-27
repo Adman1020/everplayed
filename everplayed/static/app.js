@@ -251,7 +251,7 @@ const pages = {
 
 const SOURCES = [["spotify", "Spotify isn't"], ["plex", "Plex isn't"], ["plex_account", "Your Plex account history isn't"], ["plex_shared", "Some shared Plex servers aren't"], ["jellyfin", "Jellyfin isn't"], ["emby", "Emby isn't"],
   ["listenbrainz", "ListenBrainz isn't"], ["simkl", "Simkl isn't"]];
-const notices = s => html`${SOURCES.map(([k, name]) => s[k].connected && (s[k].error
+const notices = s => html`${Object.entries(s.cloud).map(([, c]) => c.connected && c.error && html`<p class="notice"><strong>Backups to ${c.label} have stopped.</strong> ${c.error} <a href="#/settings">Open settings</a></p>`)}${SOURCES.map(([k, name]) => s[k].connected && (s[k].error
   ? html`<p class="notice"><strong>${name} being recorded.</strong> ${s[k].error} Since ${moment(s[k].failing_since)}. <a href="#/settings">Open settings</a></p>`
   : s[k].renew_soon && html`<p class="notice"><strong>Sign in to Spotify again before ${date(s[k].sign_in_ends)}.</strong> Spotify ends every sign-in after 180 days. <a href="#/settings">Open settings</a></p>`))}`;
 
@@ -291,6 +291,7 @@ let timer;
 async function settings() {
   const [s, tokens] = await Promise.all([get("status"), get("tokens")]);
   const sp = s.spotify, px = s.plex, direct = s.redirect_uri.startsWith("https://");
+  const clouds = Object.entries(s.cloud).filter(([, c]) => c.available || c.connected);
   const synced = c => c.error ? html`<span class="bad">${c.error}</span>` : c.ok_at ? `Last checked ${moment(c.ok_at)}.` : "";
   const state = c => !c.connected ? "Not connected" : c.error ? html`<span class="bad">Not working</span>` : c.ok_at ? `Recording. Last checked ${moment(c.ok_at)}` : "Connected. First check starting";
   page.innerHTML = html`<h1>Settings</h1>${notices(s)}
@@ -356,8 +357,20 @@ async function settings() {
   <section class="card"><p class="soft">Give each app its own token to read your history or send plays. Apps that let you set a ListenBrainz server can use <code>${location.origin}</code> with a token. <a href="/docs" target="_blank">API reference</a></p>
     ${tokens.length > 0 && html`<table><thead><tr><th>App</th><th>Last used</th><th></th></tr></thead><tbody>${tokens.map(t => html`<tr><td>${t.name}</td><td>${t.last_used ? date(t.last_used) : "Never"}</td><td><button data-token="${t.id}">Delete</button></td></tr>`)}</tbody></table><p></p>`}
     <form class="stack" id="token"><label>App name<input name="name" required maxlength="60" autocomplete="off"></label><button>Create token</button></form><div id="newtoken"></div></section>
+  <h2>Backups</h2>
+  <section class="card" id="cloud"><h3>To the cloud</h3>
+    ${clouds.length ? html`<p class="soft">Sends a full backup every night to storage you already have. It keeps the last 7 days and one from each of the last 6 months. Everplayed can only see the files it puts there.</p>
+      ${clouds.map(([k, c]) => c.connected ? html`<div class="state"><strong>${c.label}</strong><span class="soft small">${c.running ? "Backing up now…" : c.error ? html`<span class="bad">Not working</span>` : c.ok_at ? `Last backup ${moment(c.ok_at)}` : "Waiting for something to back up"}</span></div>
+        <p class="soft small">In ${c.place}${c.count ? `: ${count(c.count, "backup")}, the latest ${Math.max(1, Math.round(c.size / 1e6))} MB` : ""}.</p>${c.error && !c.running && html`<p class="bad">${c.error}</p>`}
+        <div class="bar"><button data-cloudnow="${k}" ${c.running ? new Safe("disabled") : ""}>Back up now</button><button data-off="cloud_${k}">Disconnect</button></div>`
+        : html`<div class="bar"><button data-cloud="${k}">Connect ${c.label}</button></div>`)}<div id="cloudstep"></div>`
+      : html`<p class="soft">This copy of Everplayed has no cloud services set up. <a href="https://github.com/Adman1020/everplayed#cloud-backups" target="_blank" rel="noopener">How to add them</a></p>`}</section>
+  <section class="card"><h3>To a file</h3><p class="soft">One ZIP with everything, in open formats (CSV, JSON and SQLite), and a guide to what's in it. It has none of your passwords or sign-ins.</p>
+    <div class="bar"><a class="button" href="/api/backup">Download a backup</a></div>
+    <details><summary>Restore from a backup</summary><p class="soft">Only into a new, empty Everplayed, so nothing can be overwritten.</p>
+    <form class="stack" id="restore"><label>Backup file<input type="file" name="file" required accept=".zip"></label><button>Restore</button></form></details></section>
   <h2>Your data</h2>
-  <section class="card"><p class="soft">Everything is in one database file. A copy is made every night and the last 14 are kept in the <code>backups</code> folder.${s.last_backup && ` Last backup: ${s.last_backup}.`}</p>
+  <section class="card"><p class="soft">Everything is in one database file. A copy is also made every night on this server, and the last 14 are kept in the <code>backups</code> folder next to it.${s.last_backup && ` Last backup: ${s.last_backup}.`}</p>
     <div class="bar"><a class="button" href="/api/export?format=csv">Download as CSV</a><a class="button" href="/api/export?format=json">Download as JSON</a></div></section>
   <section class="card"><h3>Password</h3><form class="stack" id="pw"><label>Current password<input type="password" name="current" required autocomplete="current-password"></label><label>New password<input type="password" name="password" required minlength="8" autocomplete="new-password"></label><button>Change password</button></form>
     <div class="bar"><button id="out">Sign out</button></div></section>
@@ -375,6 +388,19 @@ async function settings() {
   form("plexaddress", async v => { await post("plex/address", v); settings(); });
   form("sp2", async v => { await post("spotify/finish", v); settings(); });
   form("file", async (_, f) => { await post("import/file", new FormData(f)); f.reset(); await watch(); });
+  form("restore", async (_, f) => { const got = await post("restore", new FormData(f)); alert(`Restored ${count(got.plays, "play")}. Now connect your services again.`); settings(); });
+  for (const b of page.querySelectorAll("[data-cloudnow]")) b.onclick = () => act(b, async () => { await post(`cloud/${b.dataset.cloudnow}/now`); settings(); });
+  for (const b of page.querySelectorAll("[data-cloud]")) b.onclick = () => act(b, async () => {
+    const k = b.dataset.cloud, got = await post(`cloud/${k}/start`), box = el("cloudstep"), name = s.cloud[k].label;
+    box.innerHTML = got.paste
+      ? html`<ol class="steps"><li><a href="${got.url}" target="_blank" rel="noopener">Open ${name}</a> and allow Everplayed.</li><li>Copy the code it shows and paste it here.</li></ol>
+        <form class="stack" id="cloudcode"><label>Code from ${name}<input name="code" required autocomplete="off"></label><button class="go">Finish</button></form>`
+      : html`<ol class="steps"><li>Copy this code: <code>${got.code}</code></li><li><a href="${got.url}" target="_blank" rel="noopener">Open ${name}</a>, enter it and sign in.</li></ol><p class="soft" role="status">Waiting for you to finish. This page carries on by itself.</p>`;
+    const done = async code => (await post(`cloud/${k}/finish`, { code })).signed_in && (settings(), true);
+    if (got.paste) form("cloudcode", async v => { await done(v.code); });
+    else wait(got.every * 1000 + 500, () => done(""));
+  });
+  if (clouds.some(([, c]) => c.running) && !s.import.running) wait(3000, async () => !Object.values((await get("status")).cloud).some(c => c.running) && (settings(), true));
   form("jellyform", async v => { await post("jellyfin/connect", v); settings(); });
   form("alertform", async v => { await post("alerts", v); settings(); });
   const alertFields = () => {

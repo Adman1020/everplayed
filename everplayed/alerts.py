@@ -24,6 +24,7 @@ IF_DOWN = {"spotify": "Spotify only remembers your last 50 tracks, so fix this s
            "jellyfin": "Only the latest play of each item can be picked up later, so repeats may be missed.",
            "emby": "Only the latest play of each item can be picked up later, so repeats may be missed."}
 IF_CAUGHT_UP = "Anything missed will be picked up once it works again."
+IF_BACKUP = "Your history is still being recorded, and nightly copies are still kept on your own server."
 started = time.time()
 
 
@@ -102,13 +103,14 @@ def due(state, now):
         since, why = s.get("failing_since"), s.get("error")
         if not why and s.get("ok_at") and now - max(s["ok_at"], started) > max(STUCK, 3 * poller.EVERY[name]):
             since, why = s["ok_at"], "Checks have stopped running. Restart Everplayed."
+        backup = name.startswith("cloud_")
         if why:
             ready = s.get("sign_in") or now - since >= GRACE
             if ready and (not sent or now - sent >= REMIND):
                 at = time.strftime("%d %b %H:%M", time.localtime(since))
-                yield f"{label} {'aren' if name == 'plex_shared' else 'isn'}'t being recorded", f"{why} Failing since {at}. {IF_DOWN.get(name, IF_CAUGHT_UP)}", "down", {name: now}
+                yield f"{label} has stopped" if backup else f"{label} {'aren' if name == 'plex_shared' else 'isn'}'t being recorded", f"{why} Failing since {at}. {IF_BACKUP if backup else IF_DOWN.get(name, IF_CAUGHT_UP)}", "down", {name: now}
         elif sent:
-            yield f"{label} {'are' if name == 'plex_shared' else 'is'} being recorded again", "The connection is working.", "up", {name: None}
+            yield f"{label} is working again" if backup else f"{label} {'are' if name == 'plex_shared' else 'is'} being recorded again", "The connection is working.", "up", {name: None}
 
     ends = spotify.expires_at()
     if ends and ends > now:
