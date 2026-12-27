@@ -8,13 +8,17 @@ None of them say whether something was finished, and most give the show, season 
 """
 import re
 import time
+from collections import Counter
 from datetime import datetime, timezone
+
+from .ingest import UNKNOWN, norm_show
 
 DAY = 86400
 SEASON = (r"(?:season|series|part|volume|vol\.?|book|chapter|collection|staffel|teil|saison|partie|temporada|parte|"
           r"stagione|seizoen|deel|säsong|sæson|sesong|kausi|sezon|seria|série)")
 EPISODE = r"(?:episode|folge|épisode|episodio|episódio|aflevering|avsnitt|afsnit|jakso|odcinek|bölüm)"
-UNKNOWN = "Unknown episode"
+NUMBERS = ("zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen "
+           "eighteen nineteen twenty").split()
 
 
 class NeedsProfile(Exception):
@@ -28,6 +32,8 @@ def _episode(text):
     text = text.strip()
     if m := re.fullmatch(rf"{EPISODE}\s*(\d+)", text, re.I):
         return int(m[1]), text
+    if (m := re.fullmatch(rf"{EPISODE}\s+([a-z]+)", text, re.I)) and m[1].lower() in NUMBERS:
+        return NUMBERS.index(m[1].lower()), text
     if m := re.fullmatch(rf"(.+?)\s*\({EPISODE}\s*(\d+)\)", text, re.I):
         return int(m[2]), m[1]
     if m := re.fullmatch(rf"{EPISODE}\s*(\d+)\s*[:\-–]\s*(.+)", text, re.I):
@@ -148,8 +154,7 @@ def _choose(rows, column, wanted):
 
 def _reports(rows, dates, what, seconds=lambda r: None):
     sessions = []
-    for row, at in zip(rows, dates, strict=True):
-        got = what(row)
+    for row, at, got in zip(rows, dates, what, strict=True):
         if got and at:
             sessions.append({"at": at, "seconds": seconds(row), "what": got, "row": row})
     kept = _watched(sessions)
@@ -170,18 +175,49 @@ def _what(title):
     return {"kind": "episode"} | ep if (ep := split_title(title)) else {"kind": "movie", "title": title}
 
 
-def netflix_list(rows):
+# Film series that look like shows, because Netflix writes both as "Name: Something".
+FILMS = {"star wars", "star trek", "harry potter", "the lord of the rings", "the hobbit", "mission", "the hunger games", "spider man",
+         "pirates of the caribbean", "x men", "the twilight saga", "indiana jones", "captain america", "thor", "avengers", "batman",
+         "transformers", "the chronicles of narnia", "the divergent series", "lego", "the lego movie", "jurassic park", "ice age",
+         "national lampoon s", "american pie", "underworld", "resident evil", "the fast and the furious", "the matrix", "the purge"}
+
+
+def netflix_titles(titles, known=()):
+    """What each title is, or None. Netflix leaves the season out for some shows, so "Firefly: Ariel" and "Alien: Covenant"
+    look the same. The rest of the file, and the shows already in the history (`known`, normalised), tell them apart."""
+    parsed = {t: _what(t) for t in set(titles)}
+    shows = {norm_show(w["show"]) for w in parsed.values() if w and w["kind"] == "episode"} | set(known)
+    unsure = {t for t, w in parsed.items() if w and w["kind"] == "movie" and ": " in t}
+    group = {}
+    for t in unsure:
+        group.setdefault(norm_show(t.split(": ")[0]), set()).add(t)
+    for t in unsure:
+        parts = t.split(": ")
+        cut = next((i for i in range(len(parts) - 1, 0, -1) if norm_show(": ".join(parts[:i])) in shows - FILMS), 0)
+        if not cut and re.fullmatch(rf"{EPISODE}\s*\d+", parts[-1], re.I):
+            cut = len(parts) - 1
+        if not cut and (re.match(r"chapter\b|pilot$", parts[1], re.I) or len(group[norm_show(parts[0])]) >= 4) and norm_show(parts[0]) not in FILMS:
+            cut = 1
+        if cut:
+            number, name = _episode(": ".join(parts[cut:]))
+            # It's the first season that goes without a number.
+            parsed[t] = {"kind": "episode", "show": ": ".join(parts[:cut]), "season": 1, "episode": number, "title": name}
+    return [parsed[t] for t in titles]
+
+
+def netflix_list(rows, known=()):
     dates, _ = read_dates([r["date"] for r in rows])
-    out, skipped = _reports(rows, dates, lambda r: _what(r["title"]))
+    out, skipped = _reports(rows, dates, netflix_titles([r["title"] for r in rows], known))
     # Netflix's day and the real time can fall either side of midnight.
     return "netflix-list", [r | {"window": 26 * 3600} for r in out], skipped
 
 
-def netflix_full(rows, profile):
+def netflix_full(rows, profile, known=()):
     mine = _choose(rows, "profile name", profile)
     dates, _ = read_dates([r["start time"] for r in mine])
-    out, skipped = _reports(mine, dates, lambda r: None if (r.get("supplemental video type") or "").strip() else _what(r["title"]),
-                            lambda r: _seconds(r["duration"]))
+    what = [None if (r.get("supplemental video type") or "").strip() else w
+            for r, w in zip(mine, netflix_titles([r["title"] for r in mine], known), strict=True)]
+    out, skipped = _reports(mine, dates, what, lambda r: _seconds(r["duration"]))
     return "netflix", [r | {"window": 26 * 3600} for r in out], skipped
 
 
@@ -195,7 +231,7 @@ def prime_page(rows):
         number, name = _episode(r["episode title"])
         return {"kind": "episode", "show": show, "season": season, "episode": number, "title": name}
     dates, _ = read_dates([r["date watched"] for r in rows])
-    out, skipped = _reports(rows, dates, what)
+    out, skipped = _reports(rows, dates, [what(r) for r in rows])
     return "prime-page", out, skipped
 
 
@@ -210,34 +246,61 @@ def prime_full(rows, profile):
     if not date:
         raise ValueError(f"Couldn't find the date in this Prime Video file. Its columns are: {', '.join(head)}.")
 
-    def what(r):
-        sort = (r.get(material) or "").strip().lower() if material else ""
-        title = (r.get("title") or "").strip()
-        if sort in ("promo", "trailer") or not title:
-            return None
-        got = _what(title)
-        if got["kind"] == "movie" and sort != "feature":
-            show, season = split_season(title)
-            if season or sort == "full":
-                return {"kind": "episode", "show": show, "season": season, "episode": None, "title": UNKNOWN}
-        return {"kind": "movie", "title": title} if sort == "feature" else got
     mine = _choose(rows, column(lambda h: h == "profile name", lambda h: h == "profile"), profile)
     dates, _ = read_dates([r[date] for r in mine])
+    what = [None if material and (r.get(material) or "").strip().lower() in ("promo", "trailer") else w
+            for r, w in zip(mine, prime_titles([r.get("title") for r in mine]), strict=True)]
+    # The file also has the viewer's town, postcode, network and devices, which are no use here and aren't kept.
+    mine = [{k: r[k] for k in ("title", date, length, material) if k} for r in mine]
     out, skipped = _reports(mine, dates, what, lambda r: _seconds(r[length], length) if length else None)
     return "prime" if length or material else "prime-titles", out, skipped
 
 
+_PRIME_SEASON = re.compile(rf"(?P<rest>.+?)(?:\s*[,\-–:]\s*|\s+){SEASON}\s*(?P<n>\d+)(?:\s*\([^)]*\))?", re.I)
+
+
+def prime_titles(titles):
+    """What each title is, or None. Amazon writes "Episode-Show - Season 1", so an episode or show with a hyphen of its
+    own is ambiguous: the show is the ending that the most titles in the file share."""
+    titles = [(t or "").strip() for t in titles]
+    rests = {t: m for t in set(titles) if (m := _PRIME_SEASON.fullmatch(t))}
+
+    def endings(rest):
+        return [rest[m.end():] for m in re.finditer(r"(?<=\S)-(?=\S)", rest)]  # longest first
+    shared = Counter(e for m in {(m["rest"], m["n"]): m for m in rests.values()}.values() for e in endings(m["rest"]))
+    parsed = {}
+    for t in set(titles):
+        if t in rests:
+            rest, season = rests[t]["rest"], int(rests[t]["n"])
+            ends = endings(rest)
+            if ends:
+                most = max(shared[e] for e in ends)
+                show = next(e for e in ends if shared[e] == most) if most > 1 else ends[-1]
+                number, name = _episode(rest[:-len(show) - 1])
+            else:
+                show, number, name = rest, None, UNKNOWN
+            parsed[t] = {"kind": "episode", "show": show, "season": season, "episode": number, "title": name}
+        elif t:
+            m = re.fullmatch(r"(.+?)\s*\(((?:19|20)\d\d)\)", t)
+            parsed[t] = {"kind": "movie", "title": m[1], "year": int(m[2])} if m else {"kind": "movie", "title": t}
+    shows = {w["show"] for w in parsed.values() if "show" in w}
+    for w in parsed.values():  # Amazon calls the same show "House" in one season and "House M.D." in another
+        if w.get("show", "").endswith(" M.D.") and w["show"][:-5] in shows:
+            w["show"] = w["show"][:-5]
+    return [parsed.get(t) for t in titles]
+
+
 def recognise(head):
-    """The reader for a CSV with these (lower case) columns, or None. Each takes (rows, profile)."""
+    """The reader for a CSV with these (lower case) columns, or None. Each takes (rows, profile, known shows)."""
     head = set(head)
     if head == {"title", "date"}:
-        return lambda rows, profile: netflix_list(rows)
+        return lambda rows, profile, known: netflix_list(rows, known)
     if {"profile name", "start time", "duration", "title"} <= head:
         return netflix_full
     if {"date watched", "title", "episode title"} <= head:
-        return lambda rows, profile: prime_page(rows)
+        return lambda rows, profile, known: prime_page(rows)
     if "title" in head and "artist" not in head and any(h.startswith("playback") or h == "seconds viewed" for h in head):
-        return prime_full
+        return lambda rows, profile, known: prime_full(rows, profile)
 
 
 def prime_json(rows):

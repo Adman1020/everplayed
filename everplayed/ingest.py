@@ -21,7 +21,9 @@ from . import db
 # play's time is its start or its end, and films are often ticked off hours later.
 WINDOW = {"track": 10 * 60, "movie": 12 * 3600, "episode": 12 * 3600}
 # Two reports this close from one service can't be two plays, so the service has a duplicate of its own.
-ECHO = {"track": 25, "movie": 15 * 60, "episode": 5 * 60}
+# Films and episodes get longer, because Trakt and Plex can report one viewing at the start or a pause, and again at the end.
+ECHO = {"track": 25, "movie": 90 * 60, "episode": 90 * 60}
+UNKNOWN = "Unknown episode"  # stands for a different one each time
 
 _NOISE = re.compile(
     r"\s*[\(\[](?:feat|ft|featuring|with)\b\.?[^\)\]]*[\)\]]"
@@ -84,7 +86,7 @@ def _show(con, r):
 def _same_title(con, r, show_id, key):
     """Match an episode known only by its title, as Netflix gives them, with the same one known by its number."""
     name, numbered = norm(r["title"]), r.get("season") is not None and r.get("episode") is not None
-    if name == "unknown episode" or re.fullmatch(r"episode \d+", name):
+    if name == norm(UNKNOWN) or re.fullmatch(r"episode \d+", name):
         return None
     same = [i for i in con.execute("SELECT id, title, season, episode FROM items WHERE kind='episode' AND show_id=?"
                                    f" AND episode IS {'' if numbered else 'NOT '}NULL", (show_id,))
@@ -153,6 +155,13 @@ def _alike(r, key, show_id, other):
         and not re.fullmatch(r"episode \d+", norm(r["title"]))
 
 
+def echo(kind, title, ms):
+    """How close two reports from one service have to be to describe one play."""
+    if kind == "track" or not ms:
+        return 0 if title == UNKNOWN else ECHO[kind]
+    return 0 if title == UNKNOWN else min(ECHO[kind], max(20 * 60, ms // 500))  # twice its length, for short ones
+
+
 def problem(r):
     """Why a report can't be stored, or None."""
     if r.get("kind") not in WINDOW:
@@ -187,7 +196,7 @@ def _match(con, source, r, item, key, show_id):
     near = """ EXISTS(SELECT 1 FROM events e WHERE e.play_id=p.id AND e.played_at BETWEEN :low AND :high)
       AND NOT EXISTS(SELECT 1 FROM events e WHERE e.play_id=p.id AND e.source=:source)"""
     args = {"item": item, "kind": kind, "source": source, "low": at - window, "high": at + window,
-            "low2": at - 2 * window, "high2": at + 2 * window, "echo": ECHO[kind], "at": at}
+            "low2": at - 2 * window, "high2": at + 2 * window, "echo": echo(kind, r["title"], ms), "at": at}
     if item:
         row = con.execute("SELECT p.id FROM plays p CROSS JOIN events e ON e.play_id=p.id WHERE p.item_id=:item"
                           " AND p.played_at BETWEEN :low2 AND :high2 AND +e.source=:source AND ABS(e.played_at-:at)<=:echo LIMIT 1", args).fetchone()

@@ -195,6 +195,11 @@ def _json_rows(data):
         return [json.loads(line) for line in text.splitlines() if line.strip()]
 
 
+def known_shows():
+    with db.read() as con:
+        return {r[0] for r in con.execute("SELECT DISTINCT s.key FROM shows s JOIN items i ON i.show_id=s.id JOIN live p ON p.item_id=i.id")}
+
+
 def _streaming_csv(text, profile):
     lines = text.splitlines()
     # Some exports put a note or blank lines above the column names.
@@ -207,7 +212,7 @@ def _streaming_csv(text, profile):
                 job["notes"].append(f"{blank} entries were left out because Netflix no longer gives the show's name, "
                                     "only something like “: Episode 1”.")
             rows = [dict(zip(head, row, strict=False)) for row in csv.reader(io.StringIO("\n".join(lines[skip + 1:]))) if len(row) == len(head)]
-            return read(rows, profile) if rows else ("none", [], 0)
+            return read(rows, profile, known_shows()) if rows else ("none", [], 0)
 
 
 def parse(name, data, profile=None):

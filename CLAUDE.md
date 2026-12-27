@@ -14,4 +14,6 @@ Self-hosted history of music, films and TV, recorded from Spotify, Plex, Jellyfi
   Add a case to `tests/test_ingest.py` for any matching change.
 - Read history through the `live` view, not `plays`: removed plays stay in `plays` as `hidden`.
 - People keep their real history in this database. Schema changes must upgrade an existing file (`PRAGMA user_version`).
+- To mend history stored by an earlier version, add a function to `REPAIRS` in `everplayed/repair.py`. It runs once, after a
+  copy of the database is saved. Try it on realistic data first.
 - A source that fails must show it: raise from `poll()`, and the page and alerts do the rest.

@@ -155,8 +155,7 @@ Import in any order, as often as you like. Importing again adds only what's new.
 
 Netflix and Prime Video have no way for apps to connect, so repeat those imports to stay up to date. Their files don't say
 what you finished: films need 10 minutes in total and episodes a few, and sittings close together count as one play. If a
-file covers several profiles, you're asked which is yours. Prime Video doesn't always name the episode; those are recorded
-as "Unknown episode" of the right show.
+file covers several profiles, you're asked which is yours. Netflix blanks the names of some shows it no longer has, and those are left out.
 
 ## Pictures
 
@@ -180,7 +179,8 @@ anything. The most played come first, and a large library can take a day or more
 - **Spotify ends every sign-in after 180 days.** You're reminded 14, 3 and 1 days before.
 - **Spotify doesn't share podcasts**, so they aren't recorded.
 - **Two services, one play.** The same song on two different services within about 10 minutes counts once. For a film or
-  episode it's 12 hours. Repeats within one service always count separately.
+  episode it's 12 hours. Songs on repeat always count each time. A film or episode reported twice
+  by one service within about 90 minutes (less for short ones) counts once, because that's usually a pause.
 
 <details>
 <summary><strong>How plays are matched</strong></summary>

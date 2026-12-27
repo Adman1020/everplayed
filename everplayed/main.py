@@ -18,7 +18,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Streamin
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import __version__, alerts, artwork, auth, db, importers, ingest, jellyfin, plex, plexuser, poller, spotify, stats, sync
+from . import __version__, alerts, artwork, auth, db, importers, ingest, jellyfin, plex, plexuser, poller, repair, spotify, stats, sync
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logging.getLogger("httpx").setLevel(logging.WARNING)
@@ -30,6 +30,7 @@ PUBLIC_URL = os.environ.get("PUBLIC_URL", "").rstrip("/")
 @asynccontextmanager
 async def lifespan(_):
     db.connect().close()
+    repair.run()
     stop = poller.start() if os.environ.get("EVERPLAYED_POLL", "1") != "0" else None
     if stop:
         alerts.start(stop)
