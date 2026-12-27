@@ -255,6 +255,23 @@ const notices = s => html`${SOURCES.map(([k, name]) => s[k].connected && (s[k].e
   ? html`<p class="notice"><strong>${name} being recorded.</strong> ${s[k].error} Since ${moment(s[k].failing_since)}. <a href="#/settings">Open settings</a></p>`
   : s[k].renew_soon && html`<p class="notice"><strong>Sign in to Spotify again before ${date(s[k].sign_in_ends)}.</strong> Spotify ends every sign-in after 180 days. <a href="#/settings">Open settings</a></p>`))}`;
 
+// ---- installing as an app ----
+let install = null;  // Chrome's offer to install, kept until the person asks for it
+const installed = () => matchMedia("(display-mode: standalone)").matches || navigator.standalone;
+const showInstall = () => {
+  const box = document.getElementById("install");
+  if (!box) return;
+  box.innerHTML = installed() ? html`<p class="soft">You're using the app.</p>`
+    : install ? html`<p class="soft">Puts Everplayed on your home screen and opens it like any other app.</p><button class="go">Install Everplayed</button>`
+    : !isSecureContext ? html`<p class="soft">Browsers only install apps from an https address, and this one is http. Open Everplayed through https, such as a reverse proxy or Tailscale, and an install button appears here. <a href="https://github.com/Adman1020/everplayed#install-as-an-app" target="_blank" rel="noopener">How to do this</a></p>`
+    : html`<p class="soft">In Chrome, open the ⋮ menu and choose “Add to Home screen”, then “Install”. On an iPhone, use Share, then “Add to Home Screen”. If you've already installed it, open it from there.</p>`;
+  const b = box.querySelector("button");
+  if (b) b.onclick = async () => { const offer = install; install = null; await offer.prompt(); await offer.userChoice; showInstall(); };
+};
+addEventListener("beforeinstallprompt", e => { e.preventDefault(); install = e; showInstall(); });
+addEventListener("appinstalled", () => { install = null; showInstall(); });
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
+
 // ---- settings ----
 /** Alert services: which boxes each shows, as [label, example, optional]. */
 const ALERTS = {
@@ -333,6 +350,8 @@ async function settings() {
   <section class="card" id="artwork"><label class="tick"><input type="checkbox" ${s.artwork.on ? new Safe("checked") : ""}><span><strong>Find missing pictures</strong>
     <span class="soft small">Looks in your Plex library first, then asks Plex, MusicBrainz, the Cover Art Archive, Wikimedia Commons and TVmaze. They see the names of artists, albums, films and shows, but never when you played them. Copies are kept on your server.</span>
     <span class="small">${num(s.artwork.found)} found.${s.artwork.on && s.artwork.waiting > 0 ? ` ${num(s.artwork.waiting)} still to look up, most played first.` : ""}${s.artwork.on && s.artwork.error ? ` ${s.artwork.error}` : ""}</span></span></label></section>
+  <h2>Install as an app</h2>
+  <section class="card" id="install"></section>
   <h2>Other apps</h2>
   <section class="card"><p class="soft">Give each app its own token to read your history or send plays. Apps that let you set a ListenBrainz server can use <code>${location.origin}</code> with a token. <a href="/docs" target="_blank">API reference</a></p>
     ${tokens.length > 0 && html`<table><thead><tr><th>App</th><th>Last used</th><th></th></tr></thead><tbody>${tokens.map(t => html`<tr><td>${t.name}</td><td>${t.last_used ? date(t.last_used) : "Never"}</td><td><button data-token="${t.id}">Delete</button></td></tr>`)}</tbody></table><p></p>`}
@@ -344,6 +363,7 @@ async function settings() {
     <div class="bar"><button id="out">Sign out</button></div></section>
   ${s.log.length > 0 && html`<h2>Activity</h2><div class="card scroll"><table><tbody>${s.log.map(l => html`<tr><td class="soft">${moment(l.at)}</td><td>${l.source}</td><td>${l.message}</td></tr>`)}</tbody></table></div>`}`;
 
+  showInstall();
   const el = id => document.getElementById(id);
   const form = (id, work) => { const f = el(id); if (f) f.onsubmit = e => { e.preventDefault(); act(f.querySelector("button"), () => work(Object.fromEntries(new FormData(f)), f)); }; };
   el("artwork").querySelector("input").onchange = async e => { await post("artwork", { on: e.target.checked }).catch(x => alert(x.message)); settings(); };

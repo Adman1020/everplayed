@@ -3,6 +3,7 @@ import csv
 import io
 import json
 import logging
+import mimetypes
 import os
 import re
 import tempfile
@@ -656,4 +657,10 @@ def page():
     return FileResponse(STATIC / "index.html", headers={"Cache-Control": "no-cache"})
 
 
+@app.get("/sw.js", include_in_schema=False)  # has to be at the top level to cover the whole app
+def service_worker():
+    return FileResponse(STATIC / "sw.js", media_type="text/javascript", headers={"Cache-Control": "no-cache"})
+
+
+mimetypes.add_type("application/manifest+json", ".webmanifest")
 app.mount("/static", StaticFiles(directory=STATIC), name="static")

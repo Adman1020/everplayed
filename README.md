@@ -70,6 +70,22 @@ Then open `http://<your server>:8484`, choose a password, and go to **Settings**
 > [!IMPORTANT]
 > Keep Everplayed on your home network, or put it behind a reverse proxy with https if you open it to the internet.
 
+## Install as an app
+
+Everplayed can be installed on your phone or computer, with its own icon and window. On Android, open it in Chrome and go
+to **Settings > Install as an app**.
+
+Browsers only allow this from an **https** address, so `http://<your server>:8484` isn't enough. (Chrome will still add a
+shortcut from there, which opens as a normal tab.) Two common ways to get https:
+
+- **Tailscale:** keeps it private to your own devices. With Tailscale running on the server and
+  [HTTPS certificates](https://tailscale.com/kb/1153/enabling-https) turned on, run `tailscale serve --bg 8484`, then
+  open the address it prints on a phone that also has Tailscale.
+- **A reverse proxy** you already run, such as Nginx Proxy Manager, SWAG or a Cloudflare Tunnel, pointed at port 8484.
+
+Set `PUBLIC_URL` to the https address too. Spotify sign-in then no longer needs its copy and paste step, but add the new
+redirect URI that Everplayed shows to your Spotify app first.
+
 ## Connect your accounts
 
 ### Plex

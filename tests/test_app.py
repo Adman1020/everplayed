@@ -482,3 +482,21 @@ def test_only_plex_library_pictures_are_fetched(outside):
     outside.handler = lambda r: pytest.fail("should not be fetched")
     for bad in ("/accounts", "/library/../accounts", "http://evil/library/x", "/library/x?url=http://evil"):
         assert plex.image(bad) is None
+
+
+# ---------- installing as an app ----------
+
+def test_app_can_be_installed():
+    c = TestClient(main.app)
+    page = c.get("/").text
+    assert 'rel="manifest" href="/static/manifest.webmanifest"' in page
+    r = c.get("/static/manifest.webmanifest")
+    assert r.headers["content-type"].startswith("application/manifest+json")
+    m = r.json()
+    assert m["display"] == "standalone" and {"192x192", "512x512"} <= {i["sizes"] for i in m["icons"]}
+    for icon in m["icons"]:
+        got = c.get(icon["src"])
+        size = int.from_bytes(got.content[16:20], "big")
+        assert got.headers["content-type"] == "image/png" and icon["sizes"] == f"{size}x{size}"
+    worker = c.get("/sw.js")
+    assert worker.headers["content-type"].startswith("text/javascript") and worker.headers["cache-control"] == "no-cache"
