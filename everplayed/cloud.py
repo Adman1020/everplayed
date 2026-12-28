@@ -1,7 +1,8 @@
 """Nightly backups to the owner's own cloud storage.
 
-Each service only lets Everplayed see the files it put there. Signing in needs no address to be set up: Google and
-Microsoft give a short code to type in, and Dropbox shows one to paste back.
+Everyone uses an app they registered themselves, as with Spotify, so no copy of Everplayed depends on anyone else's. Each
+service only lets that app see the files it put there. Signing in needs no address to be set up: Google and Microsoft give a
+short code to type in, and Dropbox shows one to paste back.
 """
 import base64
 import hashlib
@@ -34,21 +35,34 @@ def _chunks(path):
 class Service:
     """Shared parts: signing in with a code, renewing, and keeping a sensible number of backups."""
     key = label = place = token_url = ""
+    needs_secret = False
     retry = 3600
-
-    def __init__(self):
-        self.id = os.environ.get(f"EVERPLAYED_{self.key.upper()}_ID", "")
-        self.secret = os.environ.get(f"EVERPLAYED_{self.key.upper()}_SECRET", "")
 
     @property
     def name(self):
         return f"cloud_{self.key}"
 
-    def available(self):
-        return bool(self.id)
+    def start(self, client_id="", secret=""):
+        """Begin signing in with the person's own app. Blanks mean the one used last time."""
+        saved = db.get(f"{self.name}_app") or {}
+        app = {"client_id": client_id or saved.get("client_id")}
+        if self.needs_secret:
+            app["client_secret"] = secret or (saved.get("client_secret") if app["client_id"] == saved.get("client_id") else None)
+        if not all(app.values()):
+            raise ValueError(f"Enter the details of your {self.label} app first.")
+        with httpx.Client(timeout=30) as http:
+            pending, show = self.begin(http, app["client_id"])
+        db.put(f"{self.name}_pending", pending | {"app": app})
+        return show
 
-    def _app(self):
-        return {"client_id": self.id} | ({"client_secret": self.secret} if self.secret else {})
+    @staticmethod
+    def _device(r, label):
+        if r.status_code in (400, 401, 403):
+            raise ValueError(f"{label} didn't accept that client ID. Check it, and that the app was created as described.")
+        r.raise_for_status()
+        d = r.json()
+        return {"device_code": d["device_code"]}, {
+            "url": d.get("verification_url") or d["verification_uri"], "code": d["user_code"], "every": d.get("interval", 5)}
 
     def _keep(self, token, old=None):
         cfg = (old or {}) | {"access": token["access_token"], "expires": int(time.time()) + int(token.get("expires_in", 3600)) - 120}
@@ -63,10 +77,14 @@ class Service:
         if not pending:
             return False
         with httpx.Client(timeout=30) as http:
-            r = http.post(self.token_url, data=self._app() | self._claim(pending, answer))
+            r = http.post(self.token_url, data=pending["app"] | self._claim(pending, answer))
         body = r.json() if "json" in r.headers.get("content-type", "") else {}
         if body.get("error") in ("authorization_pending", "slow_down"):
             return False
+        if body.get("error") in ("invalid_client", "unauthorized_client"):
+            db.put(f"{self.name}_pending", None)
+            raise ValueError(f"{self.label} didn't accept the app's details. Check " + (
+                "the client secret." if self.needs_secret else "that it allows public client flows." if self.key == "onedrive" else "the app key."))
         if r.status_code != 200:
             if self.key != "dropbox":
                 db.put(f"{self.name}_pending", None)
@@ -74,7 +92,8 @@ class Service:
                              else f"{self.label} sign-in was cancelled or ran out of time. Start it again.")
         db.put(f"{self.name}_pending", None)
         db.put(f"status_{self.name}", None)
-        self._keep(body)
+        db.put(f"{self.name}_app", pending["app"])
+        self._keep(body, {"app": pending["app"]})
         return True
 
     def _claim(self, pending, _answer):
@@ -83,7 +102,7 @@ class Service:
     def _signed_in(self, http):
         cfg = db.get(self.name)
         if cfg["expires"] < time.time():
-            r = http.post(self.token_url, data=self._app() | {"grant_type": "refresh_token", "refresh_token": cfg["refresh"]} | self._renewal())
+            r = http.post(self.token_url, data=cfg["app"] | {"grant_type": "refresh_token", "refresh_token": cfg["refresh"]} | self._renewal())
             if r.status_code in (400, 401):
                 raise ValueError(SIGN_IN_AGAIN)
             r.raise_for_status()
@@ -146,18 +165,11 @@ class Google(Service):
     key, label, place = "google", "Google Drive", "a folder called Everplayed"
     token_url = "https://oauth2.googleapis.com/token"
     api = "https://www.googleapis.com/drive/v3/files"
+    needs_secret = True
 
-    def available(self):
-        return bool(self.id and self.secret)
-
-    def begin(self):
-        with httpx.Client(timeout=30) as http:
-            r = http.post("https://oauth2.googleapis.com/device/code", data={
-                "client_id": self.id, "scope": "https://www.googleapis.com/auth/drive.file"})
-            r.raise_for_status()
-        d = r.json()
-        db.put(f"{self.name}_pending", {"device_code": d["device_code"]})
-        return {"url": d.get("verification_url") or d["verification_uri"], "code": d["user_code"], "every": d.get("interval", 5)}
+    def begin(self, http, client_id):
+        return self._device(http.post("https://oauth2.googleapis.com/device/code", data={
+            "client_id": client_id, "scope": "https://www.googleapis.com/auth/drive.file"}), self.label)
 
     def _folder(self, http):
         # Found by its ID after the first time, so it can be renamed or moved anywhere in the Drive.
@@ -198,17 +210,13 @@ class Google(Service):
 
 class OneDrive(Service):
     key, label, place = "onedrive", "OneDrive", "Apps > Everplayed"
-    token_url = "https://login.microsoftonline.com/common/oauth2/v2.0/token"
+    token_url = "https://login.microsoftonline.com/consumers/oauth2/v2.0/token"
     api = "https://graph.microsoft.com/v1.0/me/drive"
     scope = "Files.ReadWrite.AppFolder offline_access"
 
-    def begin(self):
-        with httpx.Client(timeout=30) as http:
-            r = http.post("https://login.microsoftonline.com/common/oauth2/v2.0/devicecode", data={"client_id": self.id, "scope": self.scope})
-            r.raise_for_status()
-        d = r.json()
-        db.put(f"{self.name}_pending", {"device_code": d["device_code"]})
-        return {"url": d["verification_uri"], "code": d["user_code"], "every": d.get("interval", 5)}
+    def begin(self, http, client_id):
+        return self._device(http.post("https://login.microsoftonline.com/consumers/oauth2/v2.0/devicecode", data={
+            "client_id": client_id, "scope": self.scope}), self.label)
 
     def _renewal(self):
         return {"scope": self.scope}
@@ -233,12 +241,11 @@ class Dropbox(Service):
     key, label, place = "dropbox", "Dropbox", "Apps > Everplayed"
     token_url = "https://api.dropboxapi.com/oauth2/token"
 
-    def begin(self):
+    def begin(self, _http, client_id):
         verifier = secrets.token_urlsafe(64)
-        db.put(f"{self.name}_pending", {"verifier": verifier})
         challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
-        return {"paste": True, "url": "https://www.dropbox.com/oauth2/authorize?" + urlencode({
-            "client_id": self.id, "response_type": "code", "token_access_type": "offline", "code_challenge": challenge,
+        return {"verifier": verifier}, {"paste": True, "url": "https://www.dropbox.com/oauth2/authorize?" + urlencode({
+            "client_id": client_id, "response_type": "code", "token_access_type": "offline", "code_challenge": challenge,
             "code_challenge_method": "S256"})}
 
     def _claim(self, pending, answer):
@@ -277,6 +284,6 @@ def status():
     out = {}
     for key, s in SERVICES.items():
         cfg = db.get(s.name)
-        out[key] = {"label": s.label, "place": s.place, "available": s.available(), "connected": bool(cfg),
+        out[key] = {"label": s.label, "place": s.place, "client_id": (db.get(f"{s.name}_app") or {}).get("client_id"), "connected": bool(cfg),
                     **{k: (cfg or {}).get(k) for k in ("size", "count")}, **(db.get(f"status_{s.name}") or {})}
     return out

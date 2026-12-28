@@ -115,7 +115,9 @@ class Drive:
 
     def token(self, r):
         q = {k: v[0] for k, v in parse_qs(r.content.decode()).items()}
-        assert q["client_id"] == "ID"
+        assert q["client_id"] == "ID" and ("client_secret" in q) == ("google" in r.url.host)
+        if q.get("client_secret") == "wrong":
+            return httpx.Response(401, json={"error": "invalid_client"})
         if q["grant_type"] == "refresh_token":
             self.access = "two"
             return httpx.Response(400) if self.broken == "revoked" else {"access_token": "two", "expires_in": 3600}
@@ -133,6 +135,8 @@ class Drive:
         host, path, method = r.url.host, r.url.path, r.method
         self.asked.append((method, host + path))
         if "device" in path:
+            if b"client_id=BAD" in r.content:
+                return httpx.Response(401, json={"error": "invalid_client"})
             return {"device_code": "D", "user_code": "ABCD", "verification_url": "https://g/device", "verification_uri": "https://m/device", "interval": 5}
         if "token" in path:
             return self.token(r)
@@ -193,15 +197,14 @@ def drive(request, filled, monkeypatch):
         return got if isinstance(got, httpx.Response) else httpx.Response(200, json=got)
     monkeypatch.setattr(cloud.httpx, "Client", lambda **k: real(transport=httpx.MockTransport(answer), **k))
     service = cloud.SERVICES[request.param]
-    monkeypatch.setattr(service, "id", "ID")
-    monkeypatch.setattr(service, "secret", "S" if request.param == "google" else "")
     monkeypatch.setattr(main, "cloud_now", lambda key: None)  # run by hand below, not in a thread
     fake.key, fake.web, fake.job = request.param, filled, service.name
     return fake
 
 
-def connect(d):
-    start = d.web.post(f"/api/cloud/{d.key}/start").json()
+def connect(d, app=None):
+    app = {"client_id": " ID ", "secret": "S"} if app is None else app
+    start = d.web.post(f"/api/cloud/{d.key}/start", json=app).json()
     if d.key == "dropbox":
         q = parse_qs(urlparse(start["url"]).query)
         assert start["paste"] and "redirect_uri" not in q and q["token_access_type"] == ["offline"]
@@ -274,6 +277,25 @@ def test_which_backups_are_kept():
     assert kept[-7:] == names[-7:] and {n[18:25] for n in kept} == {f"2025-{m:02}" for m in range(7, 13)}
 
 
-def test_services_without_an_app_have_no_button(web):  # noqa: F811
-    assert not any(c["available"] for c in web.get("/api/status").json()["cloud"].values())
-    assert web.post("/api/cloud/google/start").status_code == 404
+def test_everyone_brings_their_own_app(drive):
+    start = f"/api/cloud/{drive.key}/start"
+    assert "Enter the details" in drive.web.post(start, json={}).json()["detail"]
+    if drive.key != "dropbox":
+        assert "didn't accept that client ID" in drive.web.post(start, json={"client_id": "BAD", "secret": "S"}).json()["detail"]
+    if drive.key == "google":
+        drive.web.post(start, json={"client_id": "ID", "secret": "wrong"})
+        assert "client secret" in drive.web.post("/api/cloud/google/finish", json={}).json()["detail"]
+    connect(drive)
+    shown = json.dumps(drive.web.get("/api/status").json()["cloud"][drive.key])
+    assert '"client_id": "ID"' in shown and "secret" not in shown
+    drive.web.delete(f"/api/connections/{drive.job}")
+    drive.approved = False
+    connect(drive, {})                                                            # signing in again needs nothing typed in
+    assert poller.run(drive.job)["error"] is None
+
+
+def test_nothing_is_built_in():
+    from pathlib import Path
+    root = Path(main.__file__).parent.parent
+    text = "".join((root / f).read_text() for f in ("Dockerfile", ".github/workflows/build.yml", "everplayed/cloud.py"))
+    assert "GOOGLE_ID" not in text and "googleusercontent" not in text and "environ" not in text

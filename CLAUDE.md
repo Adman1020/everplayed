@@ -9,6 +9,8 @@ Self-hosted history of music, films and TV, recorded from Spotify, Plex, Jellyfi
 - Run: `uvicorn everplayed.main:app --port 8484 --reload` (data goes in `./data`). Test: `python -m pytest -q`.
 
 ## Rules that matter
+- **Self-contained.** People bring their own credentials for every service, entered in Settings and kept in their own database.
+  Never build in shared keys or sign-ins, or anything else that makes their copy depend on the maintainer.
 - **One real play is one row in `plays`**, however many services report it. All reports go through `ingest.add`. Every
   report is kept as received in `events`. Any new source needs a stable `source_id` per play and its own source name.
   Add a case to `tests/test_ingest.py` for any matching change.

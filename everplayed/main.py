@@ -551,9 +551,14 @@ def restore_backup(file: UploadFile):
 
 def _cloud(key):
     service = cloud.SERVICES.get(key)
-    if not service or not service.available():
-        raise HTTPException(404, "That service isn't set up in this copy of Everplayed.")
+    if not service:
+        raise HTTPException(404, "No such service.")
     return service
+
+
+class CloudApp(BaseModel):
+    client_id: str = Field("", max_length=300)
+    secret: str = Field("", max_length=300)
 
 
 class CloudCode(BaseModel):
@@ -561,8 +566,8 @@ class CloudCode(BaseModel):
 
 
 @app.post("/api/cloud/{key}/start", include_in_schema=False, dependencies=Web)
-def cloud_start(key: str):
-    return _cloud(key).begin()
+def cloud_start(key: str, body: CloudApp):
+    return _cloud(key).start(body.client_id.strip(), body.secret.strip())
 
 
 @app.post("/api/cloud/{key}/finish", include_in_schema=False, dependencies=Web)

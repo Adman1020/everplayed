@@ -273,6 +273,26 @@ addEventListener("appinstalled", () => { install = null; showInstall(); });
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
 
 // ---- settings ----
+const out = (url, text) => html`<a href="${url}" target="_blank" rel="noopener">${text}</a>`;
+/** How to make your own app with each cloud service. */
+const CLOUD = {
+  google: { id: "Client ID", secret: "Client secret", steps: [
+    html`In ${out("https://console.cloud.google.com/projectcreate", "Google Cloud")}, create a project. Any name will do.`,
+    html`Open the ${out("https://console.cloud.google.com/apis/library/drive.googleapis.com", "Google Drive API")} and press Enable.`,
+    html`Open ${out("https://console.cloud.google.com/auth/overview", "Google Auth Platform")} and press Get started. Choose External, and use your own email address.`,
+    html`Under ${out("https://console.cloud.google.com/auth/scopes", "Data Access")}, add the scope ending in <code>/auth/drive.file</code> and save.`,
+    html`Under ${out("https://console.cloud.google.com/auth/audience", "Audience")}, press Publish app. Otherwise Google ends your sign-in every 7 days.`,
+    html`Under ${out("https://console.cloud.google.com/auth/clients", "Clients")}, create a client of the type “TVs and Limited Input devices”. Copy its ID and secret here.`] },
+  onedrive: { id: "Application (client) ID", steps: [
+    html`In ${out("https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade", "Microsoft Entra")}, choose New registration. Microsoft may ask you to open a free Azure account first.`,
+    "Name it Everplayed, which becomes the folder's name, and choose “Personal Microsoft accounts only”.",
+    "Under Authentication, turn on “Allow public client flows”.",
+    "Copy the Application (client) ID from the Overview page here."] },
+  dropbox: { id: "App key", steps: [
+    html`In the ${out("https://www.dropbox.com/developers/apps/create", "Dropbox App Console")}, create an app with Scoped access and App folder. Its name becomes the folder's name.`,
+    html`Under Permissions, tick <code>files.content.write</code>, <code>files.content.read</code> and <code>files.metadata.read</code>, then Submit.`,
+    "Copy the App key from the Settings tab here."] },
+};
 /** Alert services: which boxes each shows, as [label, example, optional]. */
 const ALERTS = {
   ntfy: { name: "ntfy", menu: "ntfy (free phone app)", help: "Install the ntfy app and subscribe to a topic with a name nobody would guess.",
@@ -291,7 +311,7 @@ let timer;
 async function settings() {
   const [s, tokens] = await Promise.all([get("status"), get("tokens")]);
   const sp = s.spotify, px = s.plex, direct = s.redirect_uri.startsWith("https://");
-  const clouds = Object.entries(s.cloud).filter(([, c]) => c.available || c.connected);
+  const clouds = Object.entries(s.cloud);
   const synced = c => c.error ? html`<span class="bad">${c.error}</span>` : c.ok_at ? `Last checked ${moment(c.ok_at)}.` : "";
   const state = c => !c.connected ? "Not connected" : c.error ? html`<span class="bad">Not working</span>` : c.ok_at ? `Recording. Last checked ${moment(c.ok_at)}` : "Connected. First check starting";
   page.innerHTML = html`<h1>Settings</h1>${notices(s)}
@@ -359,12 +379,15 @@ async function settings() {
     <form class="stack" id="token"><label>App name<input name="name" required maxlength="60" autocomplete="off"></label><button>Create token</button></form><div id="newtoken"></div></section>
   <h2>Backups</h2>
   <section class="card" id="cloud"><h3>To the cloud</h3>
-    ${clouds.length ? html`<p class="soft">Sends a full backup every night to storage you already have. It keeps the last 7 days and one from each of the last 6 months. Everplayed can only see the files it puts there.</p>
-      ${clouds.map(([k, c]) => c.connected ? html`<div class="state"><strong>${c.label}</strong><span class="soft small">${c.running ? "Backing up now…" : c.error ? html`<span class="bad">Not working</span>` : c.ok_at ? `Last backup ${moment(c.ok_at)}` : "Waiting for something to back up"}</span></div>
-        <p class="soft small">In ${c.place}${c.count ? `: ${count(c.count, "backup")}, the latest ${Math.max(1, Math.round(c.size / 1e6))} MB` : ""}.</p>${c.error && !c.running && html`<p class="bad">${c.error}</p>`}
-        <div class="bar"><button data-cloudnow="${k}" ${c.running ? new Safe("disabled") : ""}>Back up now</button><button data-off="cloud_${k}">Disconnect</button></div>`
-        : html`<div class="bar"><button data-cloud="${k}">Connect ${c.label}</button></div>`)}<div id="cloudstep"></div>`
-      : html`<p class="soft">This copy of Everplayed has no cloud services set up. <a href="https://github.com/Adman1020/everplayed#cloud-backups" target="_blank" rel="noopener">How to add them</a></p>`}</section>
+<p class="soft">Sends a full backup every night to storage you already have. It keeps the last 7 days and one from each of the last 6 months. As with Spotify, you make your own free app once, so nothing depends on anyone else. It can only see the files it puts there.</p>
+    ${clouds.map(([k, c]) => html`${c.connected && html`<div class="state"><strong>${c.label}</strong><span class="soft small">${c.running ? "Backing up now…" : c.error ? html`<span class="bad">Not working</span>` : c.ok_at ? `Last backup ${moment(c.ok_at)}` : "Waiting for something to back up"}</span></div>
+      <p class="soft small">In ${c.place}${c.count ? `: ${count(c.count, "backup")}, the latest ${Math.max(1, Math.round(c.size / 1e6))} MB` : ""}.</p>${c.error && !c.running && html`<p class="bad">${c.error}</p>`}
+      <div class="bar"><button data-cloudnow="${k}" ${c.running ? new Safe("disabled") : ""}>Back up now</button><button data-off="cloud_${k}">Disconnect</button></div>`}
+    <details class="cloudset"><summary>${c.connected ? `Sign in to ${c.label} again` : `Set up ${c.label}`}</summary>
+      <ol class="steps">${CLOUD[k].steps.map(t => html`<li>${t}</li>`)}</ol>
+      <form class="stack" data-cloud="${k}"><label>${CLOUD[k].id}<input name="client_id" required value="${c.client_id}" autocomplete="off"></label>
+        ${CLOUD[k].secret && html`<label>${CLOUD[k].secret}<input name="secret" type="password" autocomplete="off" ${c.client_id ? new Safe('placeholder="Saved. Leave blank to keep it."') : new Safe("required")}></label>`}
+        <button class="go">Sign in to ${c.label}</button></form><div class="cloudstep"></div></details>`)}</section>
   <section class="card"><h3>To a file</h3><p class="soft">One ZIP with everything, in open formats (CSV, JSON and SQLite), and a guide to what's in it. It has none of your passwords or sign-ins.</p>
     <div class="bar"><a class="button" href="/api/backup">Download a backup</a></div>
     <details><summary>Restore from a backup</summary><p class="soft">Only into a new, empty Everplayed, so nothing can be overwritten.</p>
@@ -390,16 +413,18 @@ async function settings() {
   form("file", async (_, f) => { await post("import/file", new FormData(f)); f.reset(); await watch(); });
   form("restore", async (_, f) => { const got = await post("restore", new FormData(f)); alert(`Restored ${count(got.plays, "play")}. Now connect your services again.`); settings(); });
   for (const b of page.querySelectorAll("[data-cloudnow]")) b.onclick = () => act(b, async () => { await post(`cloud/${b.dataset.cloudnow}/now`); settings(); });
-  for (const b of page.querySelectorAll("[data-cloud]")) b.onclick = () => act(b, async () => {
-    const k = b.dataset.cloud, got = await post(`cloud/${k}/start`), box = el("cloudstep"), name = s.cloud[k].label;
+  for (const f of page.querySelectorAll("form[data-cloud]")) f.onsubmit = e => { e.preventDefault(); act(f.querySelector("button"), async () => {
+    const k = f.dataset.cloud, box = f.nextElementSibling, name = s.cloud[k].label;
+    box.innerHTML = "";
+    const got = await post(`cloud/${k}/start`, Object.fromEntries(new FormData(f)));
     box.innerHTML = got.paste
-      ? html`<ol class="steps"><li><a href="${got.url}" target="_blank" rel="noopener">Open ${name}</a> and allow Everplayed.</li><li>Copy the code it shows and paste it here.</li></ol>
-        <form class="stack" id="cloudcode"><label>Code from ${name}<input name="code" required autocomplete="off"></label><button class="go">Finish</button></form>`
-      : html`<ol class="steps"><li>Copy this code: <code>${got.code}</code></li><li><a href="${got.url}" target="_blank" rel="noopener">Open ${name}</a>, enter it and sign in.</li></ol><p class="soft" role="status">Waiting for you to finish. This page carries on by itself.</p>`;
-    const done = async code => (await post(`cloud/${k}/finish`, { code })).signed_in && (settings(), true);
-    if (got.paste) form("cloudcode", async v => { await done(v.code); });
+      ? html`<p></p><ol class="steps"><li><a href="${got.url}" target="_blank" rel="noopener">Open ${name}</a> and allow your app.</li><li>Copy the code it shows and paste it here.</li></ol>
+        <form class="stack"><label>Code from ${name}<input name="code" required autocomplete="off"></label><button class="go">Finish</button></form>`
+      : html`<p></p><ol class="steps"><li>Copy this code: <code>${got.code}</code></li><li><a href="${got.url}" target="_blank" rel="noopener">Open ${name}</a>, enter it and sign in.</li></ol><p class="soft" role="status">Waiting for you to finish. This page carries on by itself.</p>`;
+    const done = async code => (await post(`cloud/${k}/finish`, { code })).signed_in && (settings(), true), paste = box.querySelector("form");
+    if (paste) paste.onsubmit = e2 => { e2.preventDefault(); act(paste.querySelector("button"), () => done(paste.code.value)); };
     else wait(got.every * 1000 + 500, () => done(""));
-  });
+  }); };
   if (clouds.some(([, c]) => c.running) && !s.import.running) wait(3000, async () => !Object.values((await get("status")).cloud).some(c => c.running) && (settings(), true));
   form("jellyform", async v => { await post("jellyfin/connect", v); settings(); });
   form("alertform", async v => { await post("alerts", v); settings(); });

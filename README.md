@@ -176,8 +176,9 @@ anything. The most played come first, and a large library can take a day or more
 
 **On your server:** a copy of the database is made every night in the `backups` folder, and the last 14 are kept.
 
-**In the cloud:** go to **Settings > Backups**, choose Google Drive, OneDrive or Dropbox, and sign in. A full backup is sent
-every night. The last 7 days are kept, and one from each of the last 6 months. Everplayed can only see the files it puts
+**In the cloud:** go to **Settings > Backups** and set up Google Drive, OneDrive (personal accounts) or Dropbox. As with Spotify, you make your own
+free app with the service, by following the steps shown there, so your backups don't depend on anyone else. A full backup is
+then sent every night. The last 7 days are kept, and one from each of the last 6 months. Everplayed can only see the files it puts
 there, and you're alerted if backups stop. iCloud isn't offered because Apple has no way for apps like this to use it.
 
 **What's in a cloud backup:** one ZIP that needs nothing from Everplayed to be useful. It has your plays as a CSV for any
@@ -252,17 +253,6 @@ latest commit here.
 **Going back to a nightly copy on the server:** stop Everplayed, delete `everplayed.db-wal` and `everplayed.db-shm` if they're
 there, and copy a file from `backups` over `everplayed.db`. Unlike the ZIP backups, these hold your sign-ins, so keep them
 private.
-
-### Cloud backups
-
-The published image has the sign-ins built in. If you build your own, or want to use your own, register an app with each
-service you want and set these:
-
-| Name | Where it comes from |
-|---|---|
-| `EVERPLAYED_GOOGLE_ID`, `EVERPLAYED_GOOGLE_SECRET` | Google Cloud: enable the Drive API, then create an OAuth client of type *TVs and Limited Input devices*. Add the `drive.file` scope and publish the app, or sign-ins end after 7 days. |
-| `EVERPLAYED_ONEDRIVE_ID` | Microsoft Entra: register an app for any organisation and personal accounts, and allow public client flows. It needs `Files.ReadWrite.AppFolder`. |
-| `EVERPLAYED_DROPBOX_ID` | Dropbox: create a scoped app with *App folder* access, and turn on `files.content.write`, `files.content.read` and `files.metadata.read`. |
 
 ## Development
 
