@@ -264,9 +264,9 @@ uvicorn everplayed.main:app --port 8484 --reload   # data goes in ./data
 python -m pytest
 ```
 
-## Licence
+## Licence and privacy
 
-[MIT](LICENSE)
+[MIT](LICENSE). Nothing you record is sent to the people who make Everplayed: see [Privacy](PRIVACY.md).
 
 ---
 
