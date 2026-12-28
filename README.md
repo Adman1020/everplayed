@@ -176,9 +176,10 @@ anything. The most played come first, and a large library can take a day or more
 
 **On your server:** a copy of the database is made every night in the `backups` folder, and the last 14 are kept.
 
-**In the cloud:** go to **Settings > Backups** and set up Google Drive, OneDrive (personal accounts) or Dropbox. As with Spotify, you make your own
-free app with the service, by following the steps shown there, so your backups don't depend on anyone else. A full backup is
-then sent every night. The last 7 days are kept, and one from each of the last 6 months. Everplayed can only see the files it puts
+**In the cloud:** go to **Settings > Backups** and set up Google Drive, OneDrive (personal accounts) or Dropbox. You use your own
+connection, by following the steps shown there, so your backups don't depend on anyone else. For Google Drive it's a
+[short script](everplayed/google/Code.gs) that runs in your own Google account; for the others, a free app you register. A full
+backup is then sent every night. The last 7 days are kept, and one from each of the last 6 months. Everplayed can only see the files it puts
 there, and you're alerted if backups stop. iCloud isn't offered because Apple has no way for apps like this to use it.
 
 **What's in a cloud backup:** one ZIP that needs nothing from Everplayed to be useful. It has your plays as a CSV for any

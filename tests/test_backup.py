@@ -115,9 +115,7 @@ class Drive:
 
     def token(self, r):
         q = {k: v[0] for k, v in parse_qs(r.content.decode()).items()}
-        assert q["client_id"] == "ID" and ("client_secret" in q) == ("google" in r.url.host)
-        if q.get("client_secret") == "wrong":
-            return httpx.Response(401, json={"error": "invalid_client"})
+        assert q["client_id"] == "ID"
         if q["grant_type"] == "refresh_token":
             self.access = "two"
             return httpx.Response(400) if self.broken == "revoked" else {"access_token": "two", "expires_in": 3600}
@@ -125,28 +123,50 @@ class Drive:
             if q["code"] != "good":
                 return httpx.Response(400, json={"error": "invalid_grant"})
         elif not self.approved:
-            return httpx.Response(428 if "google" in r.url.host else 400, json={"error": "authorization_pending"})
+            return httpx.Response(400, json={"error": "authorization_pending"})
         return {"access_token": "one", "refresh_token": "R", "expires_in": 3600}
 
     def keep(self, name):
         self.saved[name], self.parts = self.parts, b""
 
+    def script(self, r):
+        """What google/Code.gs does."""
+        ask = json.loads(r.content)
+        if self.broken == "private":
+            return httpx.Response(200, text="<html>Sign in</html>", headers={"content-type": "text/html"})
+        if ask["key"] != db.get("cloud_google_key") or self.broken == "revoked":
+            return {"error": "wrong key"}
+        if self.broken == "full":
+            return {"error": "Google Drive said: storageQuotaExceeded"}
+        if ask["action"] == "upload":
+            self.name = ask["name"]
+            return {"url": "https://www.googleapis.com/upload/drive/v3/files?upload_id=1"}
+        if ask["action"] == "remove":
+            return {"removed": bool(self.saved.pop(ask["id"]))}
+        return {"folder": "F"} if ask["action"] == "check" else {"files": [{"id": n, "name": n, "size": str(len(d))} for n, d in self.saved.items()]}
+
     def __call__(self, r):
         host, path, method = r.url.host, r.url.path, r.method
         self.asked.append((method, host + path))
+        if host == "script.google.com":                                           # answers through a second address
+            self.answer = self.script(r)
+            return httpx.Response(302, headers={"location": "https://script.googleusercontent.com/macros/echo?x=1"})
+        if host == "script.googleusercontent.com":
+            assert method == "GET" and not r.content
+            return self.answer
         if "device" in path:
             if b"client_id=BAD" in r.content:
                 return httpx.Response(401, json={"error": "invalid_client"})
             return {"device_code": "D", "user_code": "ABCD", "verification_url": "https://g/device", "verification_uri": "https://m/device", "interval": 5}
         if "token" in path:
             return self.token(r)
-        if host == "upload.example":
-            assert "authorization" not in r.headers or "google" in path
+        if host == "upload.example" or path.startswith("/upload/"):
+            assert "authorization" not in r.headers
             start, end, size = map(int, re.match(r"bytes (\d+)-(\d+)/(\d+)", r.headers["content-range"]).groups())
             assert start == len(self.parts) and (end + 1 == size or (end + 1 - start) % (320 << 10) == 0 == (end + 1 - start) % (256 << 10))
             self.parts += r.content
             if end + 1 < size:
-                return httpx.Response(308 if "google" in path else 202)
+                return httpx.Response(308 if "google" in host else 202)
             self.keep(self.name)
             return httpx.Response(201, json={})
         assert r.headers["authorization"] == f"Bearer {self.access}"
@@ -154,17 +174,6 @@ class Drive:
             return httpx.Response(507)
         body = json.loads(r.content) if r.content and "json" in r.headers.get("content-type", "") else {}
         listing = [{"id": n, "name": n, "size": len(d)} for n, d in self.saved.items()]
-        if host == "www.googleapis.com":
-            if path.startswith("/upload"):
-                assert body["parents"] == ["F"]
-                self.name = body["name"]
-                return httpx.Response(200, headers={"location": "https://upload.example/google"})
-            if method == "DELETE":
-                self.saved.pop(path.split("/")[-1])
-                return httpx.Response(204)
-            if method == "POST" or path.endswith("/F"):
-                return {"id": "F"}
-            return {"files": [] if "mimeType" in r.url.params["q"] else [f | {"size": str(f["size"])} for f in listing]}
         if host == "graph.microsoft.com":
             if path.endswith("createUploadSession"):
                 self.name = path.split(":/")[1].rstrip(":")
@@ -202,8 +211,14 @@ def drive(request, filled, monkeypatch):
     return fake
 
 
+LINK = "https://script.google.com/macros/s/AKfycb-x_1/exec"
+
+
 def connect(d, app=None):
-    app = {"client_id": " ID ", "secret": "S"} if app is None else app
+    if d.key == "google":
+        assert d.web.post("/api/cloud/google/start", json={"client_id": f" {LINK} "}).json() == {"done": True}
+        return
+    app = {"client_id": " ID "} if app is None else app
     start = d.web.post(f"/api/cloud/{d.key}/start", json=app).json()
     if d.key == "dropbox":
         q = parse_qs(urlparse(start["url"]).query)
@@ -227,7 +242,8 @@ def test_cloud_backup(drive, monkeypatch):
     s = drive.web.get("/api/status").json()["cloud"][drive.key]
     assert s["connected"] and s["count"] and "access" not in s and "refresh" not in s
     db.put(drive.job, db.get(drive.job) | {"expires": 0})
-    assert poller.run(drive.job)["error"] is None and drive.access == "two"      # the same day again, after renewing
+    assert poller.run(drive.job)["error"] is None                                 # the same day again, after renewing
+    assert drive.key == "google" or drive.access == "two"
     assert not list(db.DATA_DIR.glob("*.zip"))
 
 
@@ -249,7 +265,7 @@ def test_cloud_problems_are_explained(drive):
     drive.broken = "revoked"
     db.put(drive.job, db.get(drive.job) | {"expires": 0})
     now = time.time()
-    assert "Connect it again" in poller.run(drive.job)["error"]
+    assert ("different key" if drive.key == "google" else "Connect it again") in poller.run(drive.job)["error"]
     assert 3000 < poller._next[drive.job] - now < 4000                            # tried again within the hour
     title, text, *_ = next(alerts.due({}, now + 7200))
     assert "backup has stopped" in title and "still being recorded" in text
@@ -278,20 +294,38 @@ def test_which_backups_are_kept():
 
 
 def test_everyone_brings_their_own_app(drive):
+    if drive.key == "google":
+        return
     start = f"/api/cloud/{drive.key}/start"
     assert "Enter the details" in drive.web.post(start, json={}).json()["detail"]
     if drive.key != "dropbox":
-        assert "didn't accept that client ID" in drive.web.post(start, json={"client_id": "BAD", "secret": "S"}).json()["detail"]
-    if drive.key == "google":
-        drive.web.post(start, json={"client_id": "ID", "secret": "wrong"})
-        assert "client secret" in drive.web.post("/api/cloud/google/finish", json={}).json()["detail"]
+        assert "didn't accept that client ID" in drive.web.post(start, json={"client_id": "BAD"}).json()["detail"]
     connect(drive)
-    shown = json.dumps(drive.web.get("/api/status").json()["cloud"][drive.key])
-    assert '"client_id": "ID"' in shown and "secret" not in shown
     drive.web.delete(f"/api/connections/{drive.job}")
     drive.approved = False
     connect(drive, {})                                                            # signing in again needs nothing typed in
     assert poller.run(drive.job)["error"] is None
+
+
+@pytest.mark.parametrize("drive", ["google"], indirect=True)
+def test_google_script(drive):
+    got = drive.web.get("/api/cloud/google/script").json()
+    key = db.get("cloud_google_key")
+    assert f'KEY = "{key}"' in got["code"] and "PUT-KEY" not in got["code"] and len(key) > 40
+    assert drive.web.get("/api/cloud/google/script").json() == got                # the same key each time it's looked at
+    manifest = json.loads(got["manifest"])
+    assert "https://www.googleapis.com/auth/drive" not in manifest["oauthScopes"]  # only its own files
+    for wrong in ("", "https://script.google.com/macros/s/x/dev", "https://evil.example/macros/s/x/exec", LINK + "?x=https://evil"):
+        assert "isn't the web app's link" in drive.web.post("/api/cloud/google/start", json={"client_id": wrong}).json()["detail"]
+    drive.broken = "private"
+    assert "set to Anyone" in drive.web.post("/api/cloud/google/start", json={"client_id": LINK}).json()["detail"]
+    assert not poller.connected("cloud_google")
+    drive.broken = None
+    connect(drive)
+    shown = drive.web.get("/api/status").text
+    assert key not in shown and "AKfycb" not in shown
+    assert key.encode() not in b"".join(zipfile.ZipFile(io.BytesIO(download(drive.web))).read(n) for n in ("everplayed.db", "reports.jsonl"))
+    assert TestClient(main.app).get("/api/cloud/google/script").status_code == 401
 
 
 def test_nothing_is_built_in():

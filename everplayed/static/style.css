@@ -103,6 +103,7 @@ label { display: grid; gap: 4px; font-size: 14px; font-weight: 600; }
 code { font: 14px ui-monospace, monospace; background: var(--wash); padding: 2px 6px; border-radius: 5px; overflow-wrap: anywhere; user-select: all; }
 ol.steps { padding-left: 22px; margin: 0 0 14px; }
 ol.steps li { margin: 0 0 8px; }
+.steps textarea { display: block; width: 100%; margin: 6px 0; padding: 8px; font: 13px ui-monospace, monospace; color: var(--soft); background: var(--wash); border: 1px solid var(--line); border-radius: 8px; resize: vertical; }
 .steps a, .card p a, .card p.small a { color: var(--accent); text-decoration: underline; }
 .state { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; align-items: baseline; }
 .door { max-width: 400px; margin: 12vh auto 0; }

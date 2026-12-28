@@ -558,7 +558,6 @@ def _cloud(key):
 
 class CloudApp(BaseModel):
     client_id: str = Field("", max_length=300)
-    secret: str = Field("", max_length=300)
 
 
 class CloudCode(BaseModel):
@@ -567,7 +566,15 @@ class CloudCode(BaseModel):
 
 @app.post("/api/cloud/{key}/start", include_in_schema=False, dependencies=Web)
 def cloud_start(key: str, body: CloudApp):
-    return _cloud(key).start(body.client_id.strip(), body.secret.strip())
+    shown = _cloud(key).start(body.client_id.strip())
+    if shown.get("done"):
+        cloud_now(key)
+    return shown
+
+
+@app.get("/api/cloud/google/script", include_in_schema=False, dependencies=Web)
+def google_script():
+    return cloud.SERVICES["google"].script()
 
 
 @app.post("/api/cloud/{key}/finish", include_in_schema=False, dependencies=Web)

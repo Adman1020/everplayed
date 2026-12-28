@@ -276,13 +276,13 @@ if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").cat
 const out = (url, text) => html`<a href="${url}" target="_blank" rel="noopener">${text}</a>`;
 /** How to make your own app with each cloud service. */
 const CLOUD = {
-  google: { id: "Client ID", secret: "Client secret", steps: [
-    html`In ${out("https://console.cloud.google.com/projectcreate", "Google Cloud")}, create a project. Any name will do.`,
-    html`Open the ${out("https://console.cloud.google.com/apis/library/drive.googleapis.com", "Google Drive API")} and press Enable.`,
-    html`Open ${out("https://console.cloud.google.com/auth/overview", "Google Auth Platform")} and press Get started. Choose External, and use your own email address.`,
-    html`Under ${out("https://console.cloud.google.com/auth/scopes", "Data Access")}, add the scope ending in <code>/auth/drive.file</code> and save.`,
-    html`Under ${out("https://console.cloud.google.com/auth/audience", "Audience")}, press Publish app. Otherwise Google ends your sign-in every 7 days.`,
-    html`Under ${out("https://console.cloud.google.com/auth/clients", "Clients")}, create a client of the type “TVs and Limited Input devices”. Copy its ID and secret here.`] },
+  google: { id: "Web app link", button: "Connect Google Drive", steps: [
+    html`On a computer, open ${out("https://script.google.com/home/projects/create", "a new Google script")} and name it Everplayed.`,
+    html`Replace everything in <strong>Code.gs</strong> with this:<textarea readonly rows="4" aria-label="Code.gs"></textarea><button type="button" data-copy>Copy</button>`,
+    html`Open Project Settings (the cog) and tick <strong>Show "appsscript.json" manifest file in editor</strong>. Go back to the editor, open that file and replace everything in it with this:<textarea readonly rows="4" aria-label="appsscript.json"></textarea><button type="button" data-copy>Copy</button>`,
+    "Save both files. Press Deploy, then New deployment. Next to “Select type”, press the cog and choose Web app. Set “Execute as” to Me and “Who has access” to Anyone, then press Deploy.",
+    "Press Authorise access. Google warns that it hasn't checked this app, because it's yours. Choose Advanced, then Go to Everplayed, and allow it.",
+    "Copy the web app's link and paste it here. “Anyone” is safe: the script ignores requests without the secret key inside it, so don't share the script."] },
   onedrive: { id: "Application (client) ID", steps: [
     html`In ${out("https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade", "Microsoft Entra")}, choose New registration. Microsoft may ask you to open a free Azure account first.`,
     "Name it Everplayed, which becomes the folder's name, and choose “Personal Microsoft accounts only”.",
@@ -379,15 +379,14 @@ async function settings() {
     <form class="stack" id="token"><label>App name<input name="name" required maxlength="60" autocomplete="off"></label><button>Create token</button></form><div id="newtoken"></div></section>
   <h2>Backups</h2>
   <section class="card" id="cloud"><h3>To the cloud</h3>
-<p class="soft">Sends a full backup every night to storage you already have. It keeps the last 7 days and one from each of the last 6 months. As with Spotify, you make your own free app once, so nothing depends on anyone else. It can only see the files it puts there.</p>
+<p class="soft">Sends a full backup every night to storage you already have. It keeps the last 7 days and one from each of the last 6 months. You set up your own connection once, so nothing depends on anyone else. It can only see the files it puts there.</p>
     ${clouds.map(([k, c]) => html`${c.connected && html`<div class="state"><strong>${c.label}</strong><span class="soft small">${c.running ? "Backing up now…" : c.error ? html`<span class="bad">Not working</span>` : c.ok_at ? `Last backup ${moment(c.ok_at)}` : "Waiting for something to back up"}</span></div>
       <p class="soft small">In ${c.place}${c.count ? `: ${count(c.count, "backup")}, the latest ${Math.max(1, Math.round(c.size / 1e6))} MB` : ""}.</p>${c.error && !c.running && html`<p class="bad">${c.error}</p>`}
       <div class="bar"><button data-cloudnow="${k}" ${c.running ? new Safe("disabled") : ""}>Back up now</button><button data-off="cloud_${k}">Disconnect</button></div>`}
-    <details class="cloudset"><summary>${c.connected ? `Sign in to ${c.label} again` : `Set up ${c.label}`}</summary>
+    <details class="cloudset"><summary>${c.connected ? `Set up ${c.label} again` : `Set up ${c.label}`}</summary>
       <ol class="steps">${CLOUD[k].steps.map(t => html`<li>${t}</li>`)}</ol>
       <form class="stack" data-cloud="${k}"><label>${CLOUD[k].id}<input name="client_id" required value="${c.client_id}" autocomplete="off"></label>
-        ${CLOUD[k].secret && html`<label>${CLOUD[k].secret}<input name="secret" type="password" autocomplete="off" ${c.client_id ? new Safe('placeholder="Saved. Leave blank to keep it."') : new Safe("required")}></label>`}
-        <button class="go">Sign in to ${c.label}</button></form><div class="cloudstep"></div></details>`)}</section>
+        <button class="go">${CLOUD[k].button || `Sign in to ${c.label}`}</button></form><div class="cloudstep"></div></details>`)}</section>
   <section class="card"><h3>To a file</h3><p class="soft">One ZIP with everything, in open formats (CSV, JSON and SQLite), and a guide to what's in it. It has none of your passwords or sign-ins.</p>
     <div class="bar"><a class="button" href="/api/backup">Download a backup</a></div>
     <details><summary>Restore from a backup</summary><p class="soft">Only into a new, empty Everplayed, so nothing can be overwritten.</p>
@@ -413,10 +412,23 @@ async function settings() {
   form("file", async (_, f) => { await post("import/file", new FormData(f)); f.reset(); await watch(); });
   form("restore", async (_, f) => { const got = await post("restore", new FormData(f)); alert(`Restored ${count(got.plays, "play")}. Now connect your services again.`); settings(); });
   for (const b of page.querySelectorAll("[data-cloudnow]")) b.onclick = () => act(b, async () => { await post(`cloud/${b.dataset.cloudnow}/now`); settings(); });
+  const google = page.querySelector("form[data-cloud=google]").closest("details");
+  google.ontoggle = async () => {
+    const boxes = google.querySelectorAll("textarea");
+    if (!google.open || boxes[0].value) return;
+    try { const got = await get("cloud/google/script"); boxes[0].value = got.code; boxes[1].value = got.manifest; } catch (e) { alert(e.message); }
+  };
+  for (const b of google.querySelectorAll("[data-copy]")) b.onclick = () => {
+    const text = b.previousElementSibling;
+    text.select();  // the newer way to copy only works over https
+    b.textContent = document.execCommand("copy") ? "Copied" : "Press Ctrl+C to copy";
+    setTimeout(() => { b.textContent = "Copy"; }, 2500);
+  };
   for (const f of page.querySelectorAll("form[data-cloud]")) f.onsubmit = e => { e.preventDefault(); act(f.querySelector("button"), async () => {
     const k = f.dataset.cloud, box = f.nextElementSibling, name = s.cloud[k].label;
     box.innerHTML = "";
     const got = await post(`cloud/${k}/start`, Object.fromEntries(new FormData(f)));
+    if (got.done) return settings();
     box.innerHTML = got.paste
       ? html`<p></p><ol class="steps"><li><a href="${got.url}" target="_blank" rel="noopener">Open ${name}</a> and allow your app.</li><li>Copy the code it shows and paste it here.</li></ol>
         <form class="stack"><label>Code from ${name}<input name="code" required autocomplete="off"></label><button class="go">Finish</button></form>`

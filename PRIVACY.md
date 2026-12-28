@@ -12,11 +12,11 @@ your own machine. It stays there until you delete it.
 - **Picture lookups** send the names and IDs of artists, albums, films and shows to Plex, MusicBrainz, the Cover Art Archive,
   Wikimedia and TVmaze. They're never told when you played something. You can turn this off in Settings.
 - **Alerts** go to the service you choose.
-- **Cloud backups** go to your own Google Drive, OneDrive or Dropbox, using an app you registered yourself.
+- **Cloud backups** go to your own Google Drive, OneDrive or Dropbox, using a script or app of your own.
 
-**Google Drive.** If you connect it, Everplayed only asks for access to files it creates (`drive.file`). It uses that to save
-backups of your history, list them and delete old ones. It can't see your other files. Nothing from your Google account is
-shared with anyone or used for anything else. To end it, press Disconnect in Settings, and remove the app at
+**Google Drive.** If you connect it, a script in your own Google account saves backups of your history, lists them and deletes
+old ones. It only has access to files it creates (`drive.file`), so it can't see your other files. Nothing from your Google account is
+shared with anyone or used for anything else. To end it, press Disconnect in Settings, delete the script, and remove its access at
 [myaccount.google.com/connections](https://myaccount.google.com/connections).
 
 **Deleting your data.** Delete Everplayed's data folder. Backups in cloud storage are yours to delete there.

@@ -1,13 +1,15 @@
 """Nightly backups to the owner's own cloud storage.
 
-Everyone uses an app they registered themselves, as with Spotify, so no copy of Everplayed depends on anyone else's. Each
-service only lets that app see the files it put there. Signing in needs no address to be set up: Google and Microsoft give a
-short code to type in, and Dropbox shows one to paste back.
+Everyone uses something of their own, as with Spotify, so no copy of Everplayed depends on anyone else's. For Google Drive
+that's a small script in their Google account (google/Code.gs), because Google makes registering an app too much work. For
+OneDrive and Dropbox it's an app they registered: Microsoft gives a short code to type in, and Dropbox one to paste back.
+All of them can only see the files they put there.
 """
 import base64
 import hashlib
 import json
 import os
+import re
 import secrets
 import tempfile
 import time
@@ -35,20 +37,17 @@ def _chunks(path):
 class Service:
     """Shared parts: signing in with a code, renewing, and keeping a sensible number of backups."""
     key = label = place = token_url = ""
-    needs_secret = False
     retry = 3600
 
     @property
     def name(self):
         return f"cloud_{self.key}"
 
-    def start(self, client_id="", secret=""):
+    def start(self, client_id=""):
         """Begin signing in with the person's own app. Blanks mean the one used last time."""
         saved = db.get(f"{self.name}_app") or {}
         app = {"client_id": client_id or saved.get("client_id")}
-        if self.needs_secret:
-            app["client_secret"] = secret or (saved.get("client_secret") if app["client_id"] == saved.get("client_id") else None)
-        if not all(app.values()):
+        if not app["client_id"]:
             raise ValueError(f"Enter the details of your {self.label} app first.")
         with httpx.Client(timeout=30) as http:
             pending, show = self.begin(http, app["client_id"])
@@ -84,7 +83,7 @@ class Service:
         if body.get("error") in ("invalid_client", "unauthorized_client"):
             db.put(f"{self.name}_pending", None)
             raise ValueError(f"{self.label} didn't accept the app's details. Check " + (
-                "the client secret." if self.needs_secret else "that it allows public client flows." if self.key == "onedrive" else "the app key."))
+                "that it allows public client flows." if self.key == "onedrive" else "the app key."))
         if r.status_code != 200:
             if self.key != "dropbox":
                 db.put(f"{self.name}_pending", None)
@@ -162,50 +161,69 @@ def surplus(files, today, size):
 
 
 class Google(Service):
-    key, label, place = "google", "Google Drive", "a folder called Everplayed"
-    token_url = "https://oauth2.googleapis.com/token"
-    api = "https://www.googleapis.com/drive/v3/files"
-    needs_secret = True
+    """Through the person's own Apps Script, which opens uploads, lists backups and removes old ones."""
+    key, label, place = "google", "Google Drive", "a folder called Everplayed, which you can move or rename"
+    link = re.compile(r"https://script\.google\.com/(?:a/)?macros/(?:[\w.-]+/)?s/[\w-]+/exec")
 
-    def begin(self, http, client_id):
-        return self._device(http.post("https://oauth2.googleapis.com/device/code", data={
-            "client_id": client_id, "scope": "https://www.googleapis.com/auth/drive.file"}), self.label)
+    def script(self):
+        """The two files to paste into Google, with a key made for this copy of Everplayed."""
+        key = db.get("cloud_google_key")
+        if not key:
+            key = secrets.token_urlsafe(32)
+            db.put("cloud_google_key", key)
+        here = Path(__file__).parent / "google"
+        return {"code": (here / "Code.gs").read_text(encoding="utf-8").replace("PUT-KEY-HERE", key),
+                "manifest": (here / "appsscript.json").read_text(encoding="utf-8")}
 
-    def _folder(self, http):
-        # Found by its ID after the first time, so it can be renamed or moved anywhere in the Drive.
-        cfg = db.get(self.name)
-        if cfg.get("folder"):
-            r = http.get(f"{self.api}/{cfg['folder']}", params={"fields": "id,trashed"})
-            if r.status_code == 200 and not r.json().get("trashed"):
-                return cfg["folder"]
-        folder = "application/vnd.google-apps.folder"
-        r = http.get(self.api, params={"q": f"mimeType='{folder}' and name='Everplayed' and trashed=false", "fields": "files(id)"})
-        r.raise_for_status()
-        found = r.json().get("files")
-        if not found:
-            r = http.post(self.api, params={"fields": "id"}, json={"name": "Everplayed", "mimeType": folder})
-            r.raise_for_status()
-            found = [r.json()]
-        db.put(self.name, db.get(self.name) | {"folder": found[0]["id"]})
-        return found[0]["id"]
+    def start(self, client_id=""):
+        if not self.link.fullmatch(client_id):
+            raise ValueError("That isn't the web app's link. It starts with https://script.google.com/macros/ and ends with /exec.")
+        self._ask(client_id, "check")
+        db.put(self.name, {"url": client_id})
+        db.put(f"status_{self.name}", None)
+        return {"done": True}
 
-    def upload(self, http, path, name):
-        r = http.post("https://www.googleapis.com/upload/drive/v3/files", params={"uploadType": "resumable"},
-                      headers={"X-Upload-Content-Type": "application/zip", "X-Upload-Content-Length": str(path.stat().st_size)},
-                      json={"name": name, "parents": [self._folder(http)]})
-        r.raise_for_status()
-        for data, start, end, size in _chunks(path):
-            got = http.put(r.headers["location"], content=data, headers={"Content-Range": f"bytes {start}-{end - 1}/{size}"})
-            if got.status_code != 308:
-                got.raise_for_status()
+    def _signed_in(self, _http):
+        if not (db.get(self.name) or {}).get("url"):
+            raise ValueError("Set up Google Drive again under Settings > Backups.")
 
-    def files(self, http):
-        r = http.get(self.api, params={"q": f"'{self._folder(http)}' in parents and trashed=false", "fields": "files(id,name,size)", "pageSize": 1000})
-        r.raise_for_status()
-        return [{"id": f["id"], "name": f["name"], "size": int(f.get("size") or 0)} for f in r.json()["files"]]
+    def _ask(self, url, action, **more):
+        # Google passes the answer on through a second address. The key goes only to the first.
+        with httpx.Client(timeout=120, follow_redirects=True) as http:
+            r = http.post(url, json={"key": db.get("cloud_google_key"), "action": action} | more)
+        if "json" not in r.headers.get("content-type", ""):
+            if r.status_code >= 500 or r.status_code == 429:
+                r.raise_for_status()
+            raise ValueError("Google didn't let Everplayed reach the script. Check that it's deployed as a web app, that “Who has "
+                             "access” is set to Anyone, and that you allowed access when Google asked.")
+        got = r.json()
+        why = str(got.get("error") or "")
+        if why == "wrong key":
+            raise ValueError("The script has a different key. Copy it from here again, then deploy a new version.")
+        if "storageQuotaExceeded" in why:
+            raise ValueError("Your Google Drive is full.")
+        if why:
+            raise ValueError(f"The script in your Google account had a problem. {why[:300]}")
+        return got
 
-    def delete(self, http, f):
-        http.delete(f"{self.api}/{f['id']}").raise_for_status()
+    def _script(self, action, **more):
+        return self._ask(db.get(self.name)["url"], action, **more)
+
+    def upload(self, _http, path, name):
+        place = self._script("upload", name=name, size=path.stat().st_size)["url"]
+        if httpx.URL(place).host != "www.googleapis.com":
+            raise ValueError("The script gave an address that isn't Google's.")
+        with httpx.Client(timeout=600) as http:
+            for data, start, end, size in _chunks(path):
+                r = http.put(place, content=data, headers={"Content-Range": f"bytes {start}-{end - 1}/{size}"})
+                if r.status_code != 308:
+                    r.raise_for_status()
+
+    def files(self, _http):
+        return [{"id": f["id"], "name": f["name"], "size": int(f.get("size") or 0)} for f in self._script("list")["files"]]
+
+    def delete(self, _http, f):
+        self._script("remove", id=f["id"])
 
 
 class OneDrive(Service):

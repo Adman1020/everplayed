@@ -46,6 +46,7 @@ jobs:
           test "$(docker exec smoke stat -c %u:%g /data/everplayed.db)" = 99:100
           test "$(docker exec smoke cat /proc/1/status | awk '/^Uid/{print $2}')" = 99
           docker exec smoke test -f /app/everplayed/BACKUP-README.md
+          docker exec smoke test -f /app/everplayed/google/Code.gs
           docker exec smoke date +%Z | grep -qE 'GMT|BST'
           docker restart smoke && sleep 3 && curl -fsS --retry 10 --retry-all-errors --retry-delay 1 localhost:8484/health
       - name: Publish
