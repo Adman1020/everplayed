@@ -108,7 +108,7 @@ def test_episode_known_by_title_then_number(web):  # noqa: F811
     finish_import()
     web.post("/api/scrobble", json={"kind": "episode", "show": "Dark", "season": 1, "episode": 2, "title": "Lies", "played_at": 1750000000})
     assert web.get("/api/totals?type=tv").json() | {"first": 0, "last": 0} == {
-        "plays": 3, "items": 2, "first": 0, "last": 0, "music": 0, "movie": 0, "tv": 3}
+        "plays": 3, "items": 2, "first": 0, "last": 0, "music": 0, "movie": 0, "tv": 3, "undated": 0}
 
 
 def test_prime_from_the_browser_script(web):  # noqa: F811
@@ -158,4 +158,4 @@ def test_nameless_shows_already_imported_are_tidied_away(add, plays):
         con.execute("PRAGMA user_version=1")
     db._ready.clear()
     assert plays() == 2 and plays("SELECT COUNT(*) FROM plays") == 3
-    assert plays("PRAGMA user_version") == 2
+    assert plays("PRAGMA user_version") == 3

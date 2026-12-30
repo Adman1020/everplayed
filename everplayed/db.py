@@ -33,7 +33,8 @@ CREATE INDEX IF NOT EXISTS ids_ref ON ids(kind, ref);
 CREATE TABLE IF NOT EXISTS plays(
   id INTEGER PRIMARY KEY, item_id INTEGER NOT NULL REFERENCES items(id),
   played_at INTEGER NOT NULL, album TEXT, source TEXT NOT NULL,
-  hidden INTEGER NOT NULL DEFAULT 0);  -- removed by the owner; kept so no other source brings it back
+  hidden INTEGER NOT NULL DEFAULT 0,   -- removed by the owner; kept so no other source brings it back
+  undated INTEGER NOT NULL DEFAULT 0); -- seen, but nobody knows when: played_at is only the latest it can have been
 CREATE VIEW IF NOT EXISTS live AS SELECT * FROM plays WHERE NOT hidden;
 CREATE INDEX IF NOT EXISTS plays_time ON plays(played_at);
 CREATE INDEX IF NOT EXISTS plays_item ON plays(item_id, played_at);
@@ -71,6 +72,12 @@ def _upgrade(con):
         con.execute("UPDATE plays SET hidden=1 WHERE item_id IN (SELECT id FROM items WHERE kind='movie' AND ltrim(title) LIKE ':%')"
                     " AND NOT EXISTS(SELECT 1 FROM events e WHERE e.play_id=plays.id AND e.source NOT LIKE 'netflix%')")
         con.execute("PRAGMA user_version=2")
+        con.execute("COMMIT")
+    if con.execute("PRAGMA user_version").fetchone()[0] < 3:
+        con.execute("BEGIN IMMEDIATE")
+        if "undated" not in {r["name"] for r in con.execute("PRAGMA table_info(plays)")}:
+            con.execute("ALTER TABLE plays ADD COLUMN undated INTEGER NOT NULL DEFAULT 0")
+        con.execute("PRAGMA user_version=3")
         con.execute("COMMIT")
 
 

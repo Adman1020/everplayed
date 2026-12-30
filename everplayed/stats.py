@@ -5,7 +5,7 @@ from datetime import datetime, timedelta
 from . import artwork
 from .ingest import norm_artist
 
-SELECT = """SELECT p.id, p.played_at, p.album, p.source, i.id AS item_id, i.kind, i.title, i.artist, i.artist_key, i.season, i.episode,
+SELECT = """SELECT p.id, p.played_at, p.undated, p.album, p.source, i.id AS item_id, i.kind, i.title, i.artist, i.artist_key, i.season, i.episode,
   i.year, i.duration_ms, i.show_id, s.title AS show, COALESCE(i.image, s.image) AS image
   FROM live p JOIN items i ON i.id=p.item_id LEFT JOIN shows s ON s.id=i.show_id"""
 KINDS = {"music": "track", "track": "track", "movie": "movie", "tv": "episode", "episode": "episode"}
@@ -33,6 +33,8 @@ def _where(kind=None, start=None, end=None, artist=None, album=None, show_id=Non
         if kind not in KINDS:
             raise ValueError("type must be music, movie or tv")
         add("i.kind=?", KINDS[kind])
+    if start or end:  # a play with no date can't be said to fall in a period
+        add("NOT p.undated")
     if start:
         add("p.played_at>=?", start)
     if end:
@@ -66,22 +68,35 @@ def picture(row, con=None):
     return row
 
 
-def history(con, limit=50, before=None, ids=False, **f):
-    """Newest first. `before` is the cursor "played_at:id" from the previous page."""
+def history(con, limit=50, before=None, ids=False, undated=False, **f):
+    """Newest first. `before` is the cursor "played_at:id" from the previous page.
+
+    With `undated`, only what was watched on an unknown date instead, by name, and the cursor counts rows.
+    """
     where, args = _where(**f)
-    if before:
-        at, _, pid = str(before).partition(":")
-        where += " AND (p.played_at, p.id) < (?, ?)"
-        args += [int(at), int(pid or 0)]
-    rows = [picture(dict(r), con) for r in con.execute(
-        f"{SELECT}{where} ORDER BY p.played_at DESC, p.id DESC LIMIT ?", args + [limit + 1])]
+    if undated:
+        where += " AND p.undated"
+        order, args = "COALESCE(s.key, i.key), i.season, i.episode, p.id LIMIT ? OFFSET ?", args + [limit + 1, int(before or 0)]
+    else:
+        where += " AND NOT p.undated"
+        if before:
+            at, _, pid = str(before).partition(":")
+            where += " AND (p.played_at, p.id) < (?, ?)"
+            args += [int(at), int(pid or 0)]
+        order, args = "p.played_at DESC, p.id DESC LIMIT ?", args + [limit + 1]
+    rows = [picture(dict(r), con) for r in con.execute(f"{SELECT}{where} ORDER BY {order}", args)]
+    for r in rows:
+        r["undated"] = bool(r["undated"])
+        if undated:
+            r["watched_by"], r["played_at"] = r["played_at"], None
     more, rows = len(rows) > limit, rows[:limit]
     if ids:
         for r in rows:
             r["ids"] = _ids(con, r["kind"], r["item_id"])
             if r["show_id"]:
                 r["show_ids"] = _ids(con, "show", r["show_id"])
-    return {"plays": rows, "next": f"{rows[-1]['played_at']}:{rows[-1]['id']}" if more else None}
+    after = str(int(before or 0) + limit) if undated else rows and f"{rows[-1]['played_at']}:{rows[-1]['id']}"
+    return {"plays": rows, "next": after if more else None}
 
 
 def _ids(con, kind, ref):
@@ -91,7 +106,8 @@ def _ids(con, kind, ref):
 def totals(con, **f):
     where, args = _where(**f)
     return dict(con.execute(
-        "SELECT COUNT(*) plays, COUNT(DISTINCT p.item_id) items, MIN(p.played_at) first, MAX(p.played_at) last,"
+        "SELECT COUNT(*) plays, COUNT(DISTINCT p.item_id) items, MIN(CASE WHEN NOT p.undated THEN p.played_at END) first,"
+        " MAX(CASE WHEN NOT p.undated THEN p.played_at END) last, COALESCE(SUM(p.undated),0) undated,"
         " COALESCE(SUM(i.kind='track'),0) music, COALESCE(SUM(i.kind='movie'),0) movie,"
         " COALESCE(SUM(i.kind='episode'),0) tv"
         f" FROM live p JOIN items i ON i.id=p.item_id LEFT JOIN shows s ON s.id=i.show_id{where}", args).fetchone())
@@ -115,7 +131,7 @@ def top(con, by, limit=20, **f):
         where += " AND p.album IS NOT NULL"
     image = "s.image" if by == "show" else "MAX(i.image)"
     rows = con.execute(
-        f"SELECT {cols}, {image} AS image, MAX(i.id) AS _any, COUNT(*) AS plays, MAX(p.played_at) AS last"
+        f"SELECT {cols}, {image} AS image, MAX(i.id) AS _any, COUNT(*) AS plays, MAX(CASE WHEN NOT p.undated THEN p.played_at END) AS last"
         " FROM live p JOIN items i ON i.id=p.item_id LEFT JOIN shows s ON s.id=i.show_id"
         f"{where} GROUP BY {group} ORDER BY plays DESC, last DESC LIMIT ?", args + [limit])
     out = []
@@ -143,6 +159,7 @@ def top(con, by, limit=20, **f):
 def timeline(con, bucket="auto", **f):
     """Plays per day, month or year, with empty periods filled in so gaps show as gaps."""
     where, args = _where(**f)
+    where += " AND NOT p.undated"
     base = f" FROM live p JOIN items i ON i.id=p.item_id LEFT JOIN shows s ON s.id=i.show_id{where}"
     first, last = con.execute(f"SELECT MIN(p.played_at), MAX(p.played_at){base}", args).fetchone()
     if first is None:
@@ -169,6 +186,32 @@ def timeline(con, bucket="auto", **f):
     return {"bucket": bucket, "points": points}
 
 
+MARKED = 4  # this many films or episodes from one service in one minute were ticked off, not watched
+
+
+def marked_together(con):
+    """Films and episodes that were ticked off as watched all at once, so their dates mean little. Newest first."""
+    groups = {}
+    for r in con.execute(
+            "SELECT p.id, p.played_at, p.source, COALESCE(s.title, i.title) AS name FROM items i JOIN live p ON p.item_id=i.id"
+            " LEFT JOIN shows s ON s.id=i.show_id WHERE i.kind IN ('movie','episode') AND NOT p.undated"
+            # Noon exactly is how a service that only gives the day is stored.
+            " AND strftime('%H:%M:%S', p.played_at, 'unixepoch', 'localtime')<>'12:00:00'"
+            # Another service saw it at a time of its own, so it really was watched then.
+            " AND NOT EXISTS(SELECT 1 FROM events e WHERE e.play_id=p.id AND e.source<>p.source AND ABS(e.played_at-p.played_at)>1200)"
+            " ORDER BY p.played_at DESC"):
+        groups.setdefault((r["played_at"] // 60, r["source"]), []).append(r)
+    out = []
+    for (minute, source), rows in groups.items():
+        if len(rows) >= MARKED:
+            names = {}
+            for r in rows:
+                names[r["name"]] = names.get(r["name"], 0) + 1
+            out.append({"id": f"{minute}:{source}", "at": minute * 60, "source": source, "plays": len(rows),
+                        "names": sorted(names, key=names.get, reverse=True), "play_ids": [r["id"] for r in rows]})
+    return out
+
+
 def search(con, q, limit=8):
     like = "%" + q.strip().replace("\\", "\\\\").replace("%", r"\%").replace("_", r"\_") + "%"
     joins = " FROM items i LEFT JOIN live p ON p.item_id=i.id LEFT JOIN shows s ON s.id=i.show_id"
@@ -176,7 +219,7 @@ def search(con, q, limit=8):
 
     def rows(cols, where, group):
         return [dict(r) for r in con.execute(
-            f"SELECT {cols}, COUNT(p.id) AS plays, MAX(p.played_at) AS last{joins} WHERE {where}{esc}"
+            f"SELECT {cols}, COUNT(p.id) AS plays, MAX(CASE WHEN NOT p.undated THEN p.played_at END) AS last{joins} WHERE {where}{esc}"
             f" GROUP BY {group} HAVING plays>0 ORDER BY plays DESC LIMIT ?", (like, limit))]
     return {
         "artists": rows("MIN(i.artist) AS name", "i.artist", "i.artist_key"),

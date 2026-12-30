@@ -163,13 +163,19 @@ row and these column names:
 
 | Column | |
 |---|---|
-| `date` | Needed. `2020-07-13` if you only know the day, or `2020-07-13T20:15:00Z`. Times are UTC unless they say otherwise. |
+| `date` | Needed. `2020-07-13` if you only know the day, or `2020-07-13T20:15:00Z`. Times are UTC unless they say otherwise. If you don't know when, use `unknown`, or `before 2020-07-13`. |
 | `type` | Needed. `movie`, `episode` or `track`. |
 | `title` | Needed, except for an episode with a number. |
 | `show`, `season`, `episode` | For episodes. `show` is needed. |
 | `artist`, `album` | For tracks. `artist` is needed. |
 | `year`, `imdb`, `tmdb`, `tvdb`, `show_imdb`, `show_tmdb`, `show_tvdb` | Optional. They help match the play with other services. |
 | `source` | Optional. Where the row came from. If your list has one play from two places, naming both lets them be counted once. |
+
+### Watched, date unknown
+
+Marking a whole season as watched in Trakt or Plex gives every episode the same date, which crowds one day and skews that
+year. **Settings > Dates that look wrong** finds these. Films and episodes with an unknown date count in your all-time totals
+and rankings, but not in any day, month or year. If a service later gives the real date, it's filled in.
 
 ## Pictures
 

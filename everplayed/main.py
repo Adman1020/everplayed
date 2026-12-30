@@ -159,10 +159,11 @@ def filters(kind: str | None = TYPE, start: str | None = FROM, to: str | None = 
 
 
 @app.get("/api/history", dependencies=App, tags=["History"])
-def get_history(f=Depends(filters), limit: int = Query(50, ge=1, le=1000), before: str | None = None, ids: bool = False):
+def get_history(f=Depends(filters), limit: int = Query(50, ge=1, le=1000), before: str | None = None, ids: bool = False,
+                undated: bool = Query(False, description="Only what was watched on an unknown date, which is otherwise left out")):
     """Plays, newest first. Pass `next` back as `before` for the next page; `ids=true` adds IMDb, TMDB and other IDs."""
     with db.read() as con:
-        return stats.history(con, limit, before, ids, **f)
+        return stats.history(con, limit, before, ids, undated, **f)
 
 
 @app.get("/api/totals", dependencies=App, tags=["History"])
@@ -196,14 +197,15 @@ def get_search(q: str = Query(min_length=1, max_length=200)):
 def export(format: str = Query("json", pattern="^(json|csv)$")):
     """The whole history as one file: JSON (one play per line, with IDs) or CSV."""
     def pages():
-        before = None
         with db.read() as con:
-            while True:
-                page = stats.history(con, 1000, before, format == "json")
-                yield page["plays"]
-                before = page["next"]
-                if not before:
-                    return
+            for undated in (False, True):
+                before = None
+                while True:
+                    page = stats.history(con, 1000, before, format == "json", undated)
+                    yield page["plays"]
+                    before = page["next"]
+                    if not before:
+                        break
 
     def body():
         cols = ["played_at", "kind", "title", "artist", "album", "show", "season", "episode", "year", "source"]
@@ -214,7 +216,8 @@ def export(format: str = Query("json", pattern="^(json|csv)$")):
                 yield "".join(json.dumps(p, ensure_ascii=False) + "\n" for p in page)
             else:
                 out = io.StringIO()
-                csv.DictWriter(out, cols, extrasaction="ignore").writerows(page)
+                csv.DictWriter(out, cols, extrasaction="ignore").writerows(
+                    p | {"played_at": f"before {portable.iso(p['watched_by'])}"} if p["undated"] else p for p in page)
                 yield out.getvalue()
     name = f"everplayed-{time.strftime('%Y-%m-%d')}.{'jsonl' if format == 'json' else 'csv'}"
     return StreamingResponse(body(), media_type="application/x-ndjson" if format == "json" else "text/csv",
@@ -264,6 +267,33 @@ def delete_play(play_id: int):
         if not con.execute("UPDATE plays SET hidden=1 WHERE id=? AND NOT hidden", (play_id,)).rowcount:
             raise HTTPException(404, "No such play.")
     return {"ok": True}
+
+
+@app.post("/api/plays/{play_id}/undate", dependencies=App, tags=["History"])
+def undate_play(play_id: int):
+    """Keep a film or episode as watched, but on an unknown date."""
+    with db.write() as con:
+        if not any(ingest.forget_dates(con, [play_id], bulk=False)):
+            raise HTTPException(404, "No such film or episode with a date.")
+    return {"ok": True}
+
+
+@app.get("/api/marked", include_in_schema=False, dependencies=Web)
+def get_marked():
+    with db.read() as con:
+        return [{k: v for k, v in g.items() if k != "play_ids"} for g in stats.marked_together(con)]
+
+
+class Marked(BaseModel):
+    ids: list[str]
+
+
+@app.post("/api/marked", include_in_schema=False, dependencies=Web)
+def undate_marked(body: Marked):
+    with db.write() as con:
+        plays = [p for g in stats.marked_together(con) if g["id"] in body.ids for p in g["play_ids"]]
+        changed, repeats = ingest.forget_dates(con, plays)
+    return {"changed": changed, "repeats": repeats}
 
 
 def _image(row):

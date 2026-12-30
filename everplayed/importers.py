@@ -218,7 +218,10 @@ def plays_csv(text):
         if not any(c.strip() for c in row):
             continue
         v = {k: c.strip() for k, c in zip(head, row, strict=False) if c.strip()}
-        at, day = _day_or_time(v.get(date, ""))
+        # "unknown", or "before" and a date, for something seen at a time nobody knows.
+        said = v.get(date, "").lower()
+        undated = said == "unknown" or said.startswith("before ")
+        at, day = (int(time.time()), False) if said == "unknown" else _day_or_time(v.get(date, "")[7 if undated else 0:])
         season, episode = _whole(v.get("season", "")), _whole(v.get("episode", ""))
         what = {"film": "movie"}.get(v.get(kind, "").lower(), v.get(kind, "").lower())
         report = {"kind": what, "title": v.get("title") or (f"Episode {episode}" if what == "episode" and episode is not None else None),
@@ -227,7 +230,9 @@ def plays_csv(text):
                   "show_ids": {k: v.get("show_" + k) for k in ("imdb", "tmdb", "tvdb")}, "raw": v,
                   "source_id": "|".join(str(x) for x in (v.get(date), what, ingest.norm(v.get("show") or v.get("artist")), season, episode,
                                                          ingest.norm(v.get("title"))))}
-        if day:
+        if undated:
+            report["undated"] = True
+        elif day:
             report["window"] = 26 * 3600  # the day given and the real time can fall either side of midnight
         if ingest.problem(report):
             skipped += 1

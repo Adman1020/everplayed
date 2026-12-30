@@ -23,8 +23,8 @@ Pictures aren't included. Everplayed finds them again.
 | Column | Meaning |
 |---|---|
 | `play_id` | Number of this play. Matches `play_id` in `reports.jsonl` and `plays.id` in the database. |
-| `played_at` | When it was played, in UTC, such as `2026-01-31T20:15:00Z`. Services differ on whether that's the start or the end. |
-| `played_at_unix` | The same time as seconds since 1970. |
+| `played_at` | When it was played, in UTC, such as `2026-01-31T20:15:00Z`. Services differ on whether that's the start or the end. `before` and a time means it was watched by then, but nobody knows when. |
+| `played_at_unix` | The same time as seconds since 1970. Blank if the date isn't known. |
 | `type` | `track`, `movie` or `episode`. |
 | `title` | Name of the track, film or episode. |
 | `artist`, `album` | For tracks. |
@@ -52,7 +52,7 @@ A play reported by several services is one row here, and several lines in `repor
 
 Open it with any SQLite tool, such as DB Browser for SQLite.
 
-- `plays`: one row per play. `hidden` is 1 for removed plays. The `live` view leaves those out. `played_at` is seconds since 1970, UTC.
+- `plays`: one row per play. `hidden` is 1 for removed plays. The `live` view leaves those out. `played_at` is seconds since 1970, UTC. Where `undated` is 1, it's only the latest it can have been.
 - `items`: each track, film and episode. `plays.item_id` points here.
 - `shows`: TV shows. `items.show_id` points here.
 - `ids`: IDs in other databases. `ref` is an `items.id`, or a `shows.id` where `kind` is `show`.

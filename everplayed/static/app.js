@@ -49,7 +49,7 @@ const seg = (items, current, href, label) => html`<div class="seg" role="group" 
   html`<a href="${href(id)}" ${id === current ? new Safe('aria-current="true"') : ""}>${text}</a>`)}</div>`;
 
 // ---- pieces ----
-function playRow(p, { showDate = false, artist = true } = {}) {
+function playRow(p, { showDate = false, artist = true, undate = false } = {}) {
   const [name, line] = p.kind === "track"
     ? [html`<a href="${link("item", { id: p.item_id })}">${p.title}</a>`,
        html`${artist ? html`<a href="${link("artist", { name: p.artist })}">${p.artist}</a>` : p.album}`]
@@ -58,7 +58,9 @@ function playRow(p, { showDate = false, artist = true } = {}) {
        html`<a href="${link("item", { id: p.item_id })}">${[ep(p), p.title].filter(Boolean).join(" · ")}</a>`];
   return html`<li>${art(p.image, p.kind === "episode" ? p.show : p.title, p.kind !== "track")}
     <div class="what"><span>${name}</span><span class="soft small">${line}</span></div>
-    <time datetime="${new Date(p.played_at * 1000).toISOString()}">${showDate ? moment(p.played_at) : clock(p.played_at)}</time>
+    ${p.undated ? html`<span class="soft small">Date unknown</span>`
+      : html`<time datetime="${new Date(p.played_at * 1000).toISOString()}">${showDate ? moment(p.played_at) : clock(p.played_at)}</time>`}
+    ${undate && !p.undated && html`<button data-undate="${p.id}" title="Keep it as watched, but forget when">Date is wrong</button>`}
     <button data-remove="${p.id}" aria-label="Remove this play of ${p.title}" title="Remove this play">✕</button></li>`;
 }
 
@@ -87,6 +89,11 @@ async function playList(box, params, { days = true, limit = 50, ...row } = {}) {
   more.onclick = () => load().catch(fail);
   return load();
 }
+page.addEventListener("click", async e => {
+  const b = e.target.closest("[data-undate]");
+  if (!b || !confirm("Keep this as watched, but on an unknown date?")) return;
+  try { await post(`plays/${b.dataset.undate}/undate`); route(); } catch (err) { alert(err.message); }
+});
 page.addEventListener("click", async e => {
   const b = e.target.closest("[data-remove]");
   if (!b || !confirm("Remove this play from your history?")) return;
@@ -169,21 +176,28 @@ const periodMenu = (value, first) => {
     html`<option value="${v}" ${v === value ? new Safe("selected") : ""}>${t}</option>`)}</select>`;
 };
 
+/** Any one play of something, for its name and picture. */
+const onePlay = async filter => (await get("history", { ...filter, limit: 1 })).plays[0] || (await get("history", { ...filter, limit: 1, undated: true })).plays[0];
+
 /** Page for one artist, album, show, film or track. */
 async function thing({ title, sub, image, credit, tall, filter, noun, lists, row }, q) {
   const [all, now] = await Promise.all([get("totals", filter), get("totals", { ...filter, ...span(q.period) })]);
   if (!all.plays) { page.innerHTML = html`<h1>${title}</h1><p class="soft">You have no plays of this.</p>`; return; }
   page.innerHTML = html`<div class="hero">${art(image, title, tall)}<div><h1>${title}</h1><p class="soft">${sub}</p>${credit && html`<p class="soft small">Picture: ${credit.url ? html`<a href="${credit.url}" target="_blank" rel="noopener">${credit.name}</a>` : credit.name}</p>`}</div></div>
     <dl class="facts"><div><dt>${noun[1]}</dt><dd>${num(all.plays)}</dd></div>
-      <div><dt>First ${noun[0]}</dt><dd>${date(all.first)}</dd></div><div><dt>Last ${noun[0]}</dt><dd>${date(all.last)}</dd></div></dl>
+      ${all.first && html`<div><dt>First ${noun[0]}</dt><dd>${date(all.first)}</dd></div><div><dt>Last ${noun[0]}</dt><dd>${date(all.last)}</dd></div>`}
+      ${all.undated > 0 && html`<div><dt>Date unknown</dt><dd>${num(all.undated)}</dd></div>`}</dl>
     <div class="bar"><h2 style="margin:0;flex:1">Over time</h2>${periodMenu(q.period || "", all.first)}</div>
-    <div id="chart"></div><div class="two" id="lists"></div><h2>${count(now.plays, "play")}</h2><div id="plays"></div>`;
+    <div id="chart"></div><div class="two" id="lists"></div><h2>${count(now.plays - (q.period ? 0 : all.undated), "play")}</h2><div id="plays"></div>
+    ${!q.period && all.undated > 0 && html`<h2>Watched, date unknown</h2><div id="undated"></div>`}`;
   document.getElementById("period").onchange = e => { location.hash = link(q.path, { ...q, path: "", period: e.target.value }); };
   const when = { ...filter, ...span(q.period) };
   chart(document.getElementById("chart"), (await get("timeline", when)).points);
   document.getElementById("lists").innerHTML = html`${await Promise.all((lists || []).map(async by =>
     html`<section><h2>${RANK[by].label}</h2>${ranking((await get("top/" + by, { ...when, limit: 10 })).filter(r => r.name), by)}</section>`))}`;
   await playList(document.getElementById("plays"), when, { days: false, limit: 25, ...row });
+  const undated = document.getElementById("undated");
+  if (undated) await playList(undated, { ...filter, undated: true }, { days: false, limit: 25, ...row });
 }
 
 // ---- pages ----
@@ -198,9 +212,16 @@ const pages = {
     page.innerHTML = html`${notices(s)}<div class="bar">${seg([["", "All"], ["music", "Music"], ["movie", "Films"], ["tv", "TV"]], q.type || "",
       type => link("", { type }), "Type")}</div>
       <dl class="facts"><div><dt>Tracks played</dt><dd>${num(t.music)}</dd></div><div><dt>Films watched</dt><dd>${num(t.movie)}</dd></div>
-      <div><dt>Episodes watched</dt><dd>${num(t.tv)}</dd></div>${t.first && html`<div><dt>Since</dt><dd>${date(t.first)}</dd></div>`}</dl><div id="plays"></div>`;
+      <div><dt>Episodes watched</dt><dd>${num(t.tv)}</dd></div>${t.first && html`<div><dt>Since</dt><dd>${date(t.first)}</dd></div>`}</dl>
+      ${t.undated > 0 && ["", "movie", "tv"].includes(q.type || "") && html`<p class="soft small">Includes ${num(t.undated)} films and episodes <a href="${link("undated")}">watched on an unknown date</a>.</p>`}<div id="plays"></div>`;
     const box = document.getElementById("plays");
     if (!await playList(box, { type: q.type })) box.innerHTML = html`<p class="soft">No plays yet. New ones appear a few minutes after you finish them.</p>`;
+  },
+
+  async undated() {
+    page.innerHTML = html`<h1>Watched, date unknown</h1><p class="soft">You've seen these, but nothing says when. They count in your all-time totals and rankings, and not in any day, month or year. If a service later gives the date, it's filled in.</p><div id="plays"></div>`;
+    const box = document.getElementById("plays");
+    if (!await playList(box, { undated: true }, { days: false })) box.innerHTML = html`<p class="soft">There are none.</p>`;
   },
 
   async top(q, by = "artist") {
@@ -223,16 +244,16 @@ const pages = {
       noun: ["listen", "Listens"], lists: ["track"], row: { artist: false } }, q);
   },
   async show(q) {
-    const filter = { show_id: q.id }, p = (await get("history", { ...filter, limit: 1 })).plays[0];
+    const filter = { show_id: q.id }, p = await onePlay(filter);
     await thing({ title: p?.show || "TV show", sub: "TV show", image: p?.image, credit: p?.image_credit, tall: true, filter, noun: ["watched", "Episodes watched"] }, q);
   },
   async item(q) {
-    const filter = { item_id: q.id }, p = (await get("history", { ...filter, limit: 1 })).plays[0];
+    const filter = { item_id: q.id }, p = await onePlay(filter);
     if (!p) throw new Error("That isn't in your history.");
     const sub = p.kind === "track" ? html`Track by <a href="${link("artist", { name: p.artist })}">${p.artist}</a>${p.album && html`, from <a href="${link("album", { name: p.album, artist: p.artist })}">${p.album}</a>`}`
       : p.kind === "movie" ? `Film${p.year ? `, ${p.year}` : ""}` : html`${ep(p)} of <a href="${link("show", { id: p.show_id })}">${p.show}</a>`;
     await thing({ title: p.title, sub, image: p.image, credit: p.image_credit, tall: p.kind !== "track", filter,
-      noun: p.kind === "track" ? ["listen", "Listens"] : ["watched", "Times watched"] }, q);
+      noun: p.kind === "track" ? ["listen", "Listens"] : ["watched", "Times watched"], row: { undate: p.kind !== "track" } }, q);
   },
 
   async search(q) {
@@ -243,7 +264,7 @@ const pages = {
     const groups = Object.entries(found).filter(([, rows]) => rows.length);
     page.innerHTML = html`<h1>Results for “${q.q}”</h1>${groups.length ? html`<div class="two">${groups.map(([k, rows]) => html`<section><h2>${hrefs[k].label}</h2>
       <ul class="plays">${rows.map(r => html`<li><div class="what"><a href="${hrefs[k].href(r)}">${r.name}</a><span class="soft small">${hrefs[k].sub(r)}</span></div>
-      <time>${count(r.plays, "play")}, last ${date(r.last)}</time></li>`)}</ul></section>`)}</div>` : html`<p class="soft">Nothing in your history matches that.</p>`}`;
+      <time>${count(r.plays, "play")}${r.last ? `, last ${date(r.last)}` : ", date unknown"}</time></li>`)}</ul></section>`)}</div>` : html`<p class="soft">Nothing in your history matches that.</p>`}`;
   },
 
   settings,
@@ -309,7 +330,7 @@ const ALERTS = {
 };
 let timer;
 async function settings() {
-  const [s, tokens] = await Promise.all([get("status"), get("tokens")]);
+  const [s, tokens, marked] = await Promise.all([get("status"), get("tokens"), get("marked")]);
   const sp = s.spotify, px = s.plex, direct = s.redirect_uri.startsWith("https://");
   const clouds = Object.entries(s.cloud);
   const synced = c => c.error ? html`<span class="bad">${c.error}</span>` : c.ok_at ? `Last checked ${moment(c.ok_at)}.` : "";
@@ -358,7 +379,7 @@ async function settings() {
     <ul class="steps soft"><li>Spotify: “Extended streaming history” from your account's privacy page. It can take up to 30 days to arrive.</li><li>Trakt: Settings, Data, Export.</li><li>ListenBrainz: Settings, Export data.</li><li>Last.fm: a CSV made by an export tool.</li>
       <li>Netflix: “Download all” at the bottom of your <a href="https://www.netflix.com/viewingactivity" target="_blank" rel="noopener">viewing activity</a>, or the full copy of your information from Netflix, which has exact times.</li>
       <li>Prime Video: the Prime Video data you request from Amazon.</li>
-      <li>Your own list: a CSV with <code>date</code>, <code>type</code> (movie, episode or track) and <code>title</code> columns. Add <code>show</code>, <code>season</code> and <code>episode</code> for TV, and <code>artist</code> for music.</li></ul>
+      <li>Your own list: a CSV with <code>date</code>, <code>type</code> (movie, episode or track) and <code>title</code> columns. Add <code>show</code>, <code>season</code> and <code>episode</code> for TV, and <code>artist</code> for music. If you don't know when, put <code>unknown</code> as the date.</li></ul>
     <p class="soft small">Netflix and Prime Video don't say what you finished, so anything played for only a few minutes is left out. Repeat these to stay up to date.</p>
     <form class="stack" id="file"><label>File<input type="file" name="file" required accept=".zip,.json,.jsonl,.csv"></label><label>Your profile, if the file has several (Netflix, Prime Video)<input name="profile" autocomplete="off"></label><button>Import file</button></form><div class="job" id="job-file" role="status"></div></section>
   <section class="card"><h3>From ListenBrainz</h3><form class="stack" id="lb"><label>Username<input name="user" required autocomplete="off"></label><p class="soft small" id="lbok" hidden>✓ Username found and saved</p>
@@ -368,6 +389,11 @@ async function settings() {
     <form class="stack" id="fm"><label>Username<input name="user" required autocomplete="off"></label><label>API key<input name="key" required autocomplete="off"></label><button>Import</button></form><div class="job" id="job-fm" role="status"></div></section>
   <section class="card"><h3>From Simkl</h3>${s.simkl.connected && html`<div class="state"><strong>Kept in sync</strong><span class="soft small">Checked once a day, as Simkl asks</span></div><p class="small">${synced(s.simkl)}</p><div class="bar"><button data-check="simkl">Check now</button><button data-off="simkl">Stop syncing</button></div>`}<p class="soft">Imports your films and TV, then keeps them in sync. Create an app in <a href="https://simkl.com/settings/developer/" target="_blank" rel="noopener">Simkl's developer settings</a> and enter its client ID.</p>
     <form class="stack" id="simkl"><label>Client ID<input name="client_id" required autocomplete="off"></label><button>Sign in and import</button></form><div id="simklcode"></div><div class="job" id="job-simkl" role="status"></div></section>
+  ${marked.length > 0 && html`<h2>Dates that look wrong</h2>
+  <section class="card" id="marked"><p class="soft">These were ticked off as watched several at a time, so the date is when that was done, not when you watched them. Choose “Date unknown” to keep them in your all-time totals without crowding one day. Any that you'd already watched before are removed, so they don't count twice.</p>
+    <ul class="plays">${marked.slice(0, 50).map(g => html`<li><div class="what"><span>${moment(g.at)}</span><span class="soft small">${num(g.plays)}: ${g.names.slice(0, 4).join(", ")}${g.names.length > 4 && ` and ${g.names.length - 4} more`}</span></div>
+      <button data-marked="${g.id}">Date unknown</button></li>`)}</ul>
+    ${marked.length > 1 && html`<div class="bar"><button id="allmarked">Do this for all ${num(marked.reduce((n, g) => n + g.plays, 0))}</button></div>`}</section>`}
   <h2>Pictures</h2>
   <section class="card" id="artwork"><label class="tick"><input type="checkbox" ${s.artwork.on ? new Safe("checked") : ""}><span><strong>Find missing pictures</strong>
     <span class="soft small">Looks in your Plex library first, then asks Plex, MusicBrainz, the Cover Art Archive, Wikimedia Commons and TVmaze. They see the names of artists, albums, films and shows, but never when you played them. Copies are kept on your server.</span>
@@ -481,6 +507,8 @@ async function settings() {
   };
   for (const b of page.querySelectorAll("[data-check]")) b.onclick = () => act(b, async () => { await post(b.dataset.check + "/check"); settings(); });
   for (const b of page.querySelectorAll("[data-off]")) b.onclick = () => confirm("Disconnect? New plays stop being recorded. Your history stays.") && act(b, async () => { await api("connections/" + b.dataset.off, { method: "DELETE" }); settings(); });
+  for (const b of page.querySelectorAll("[data-marked]")) b.onclick = () => act(b, async () => { await post("marked", { ids: [b.dataset.marked] }); settings(); });
+  if (el("allmarked")) el("allmarked").onclick = e => confirm("Set all of these to “date unknown”?") && act(e.target, async () => { await post("marked", { ids: marked.map(g => g.id) }); settings(); });
   for (const b of page.querySelectorAll("[data-token]")) b.onclick = () => confirm("Delete this token? The app using it will stop working.") && act(b, async () => { await api("tokens/" + b.dataset.token, { method: "DELETE" }); settings(); });
 
   // Each import shows its progress and result in the card it was started from.

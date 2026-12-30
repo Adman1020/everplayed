@@ -8,6 +8,7 @@ A "report" is a dict:
   artist, album                         (tracks)
   show, season, episode, show_ids       (episodes)
   year, duration_ms, image, show_image, ids, raw   (optional)
+  undated    True if it was watched at some unknown time, no later than played_at
 """
 import json
 import re
@@ -178,6 +179,8 @@ def problem(r):
         return "no usable play date"
     if at > time.time() + 86400:
         return "played_at is in the future"
+    if r.get("undated") and r["kind"] == "track":
+        return "a track needs a date"
 
 
 def _match(con, source, r, item, key, show_id):
@@ -193,13 +196,13 @@ def _match(con, source, r, item, key, show_id):
     # Each source accounts for a play once, so plays this source already reported are taken. That keeps a song on
     # repeat as separate plays. Taking the earliest free one pairs repeats in order, which leaves the fewest over.
     # Distances count from any report of the play, so three services needn't all agree with the first.
-    near = """ EXISTS(SELECT 1 FROM events e WHERE e.play_id=p.id AND e.played_at BETWEEN :low AND :high)
+    near = """ NOT p.undated AND EXISTS(SELECT 1 FROM events e WHERE e.play_id=p.id AND e.played_at BETWEEN :low AND :high)
       AND NOT EXISTS(SELECT 1 FROM events e WHERE e.play_id=p.id AND e.source=:source)"""
     args = {"item": item, "kind": kind, "source": source, "low": at - window, "high": at + window,
             "low2": at - 2 * window, "high2": at + 2 * window, "echo": echo(kind, r["title"], ms), "at": at}
     if item:
         row = con.execute("SELECT p.id FROM plays p CROSS JOIN events e ON e.play_id=p.id WHERE p.item_id=:item"
-                          " AND p.played_at BETWEEN :low2 AND :high2 AND +e.source=:source AND ABS(e.played_at-:at)<=:echo LIMIT 1", args).fetchone()
+                          " AND NOT p.undated AND p.played_at BETWEEN :low2 AND :high2 AND +e.source=:source AND ABS(e.played_at-:at)<=:echo LIMIT 1", args).fetchone()
         row = row or con.execute(f"SELECT p.id FROM plays p WHERE p.item_id=:item AND p.played_at BETWEEN :low2 AND :high2"
                                  f" AND {near} ORDER BY p.played_at LIMIT 1", args).fetchone()
         if row:
@@ -211,12 +214,57 @@ def _match(con, source, r, item, key, show_id):
     return None, item
 
 
+def _seen(con, item, by):
+    """A play that already shows this was watched by then, so a mark without a date adds nothing."""
+    row = item and con.execute("SELECT id FROM plays WHERE item_id=? AND (undated OR played_at<=?) ORDER BY hidden, undated, played_at LIMIT 1",
+                               (item, by + WINDOW["movie"])).fetchone()
+    return row[0] if row else None
+
+
+def _give_date(con, source, r, item):
+    """Use this report to date a play of the same thing whose date wasn't known. Returns the play, or None."""
+    at, slack = r["played_at"], max(WINDOW[r["kind"]], r.get("window") or 0)
+    row = item and con.execute("SELECT id FROM plays WHERE item_id=? AND undated AND played_at>=? ORDER BY hidden, played_at LIMIT 1",
+                               (item, at - slack)).fetchone()
+    if not row:
+        return None
+    # The same mark passed on by another service knows no more than the first did.
+    if not con.execute("SELECT 1 FROM events WHERE play_id=? AND ABS(played_at-?)<=?", (row[0], at, slack)).fetchone():
+        con.execute("UPDATE plays SET undated=0, played_at=?, source=? WHERE id=?", (at, source, row[0]))
+    return row[0]
+
+
+def forget_dates(con, plays, bulk=True):
+    """Turn plays into "watched, date unknown". Returns (how many were, how many only repeated a play with a real date).
+
+    In bulk, those that repeat one are removed, since a mark made later doesn't mean it was watched again.
+    """
+    changed = repeats = 0
+    for play in plays:
+        row = con.execute("SELECT p.item_id, p.played_at FROM live p JOIN items i ON i.id=p.item_id"
+                          " WHERE p.id=? AND NOT p.undated AND i.kind<>'track'", (play,)).fetchone()
+        if not row:
+            continue
+        if bulk and con.execute("SELECT 1 FROM live WHERE item_id=? AND id<>? AND (undated OR played_at<=?)", (row[0], play, row[1])).fetchone():
+            con.execute("UPDATE plays SET hidden=1 WHERE id=?", (play,))
+            repeats += 1
+        else:
+            con.execute("UPDATE plays SET undated=1 WHERE id=?", (play,))
+            changed += 1
+    return changed, repeats
+
+
 def add(con, source, r) -> str:
     """Store one report. Returns 'new', 'merged' (that play was already there) or 'known' (this very report was)."""
     if con.execute("SELECT 1 FROM events WHERE source=? AND source_id=?", (source, r["source_id"])).fetchone():
         return "known"
     found, (key, artist_key, show_id) = _find_item(con, r)
-    play, item = _match(con, source, r, found, key, show_id)
+    if r.get("undated"):
+        play, item = _seen(con, found, r["played_at"]), found
+    else:
+        play, item = _match(con, source, r, found, key, show_id)
+        if play is None and r["kind"] != "track":
+            play = _give_date(con, source, r, item)
     matched = play is not None
     if not item:
         item = _new_item(con, r, key, artist_key, show_id)
@@ -228,8 +276,8 @@ def add(con, source, r) -> str:
     if matched:
         con.execute("UPDATE plays SET album=COALESCE(album,?) WHERE id=?", (album, play))
     else:
-        play = con.execute("INSERT INTO plays(item_id,played_at,album,source) VALUES(?,?,?,?)",
-                           (item, at, album, source)).lastrowid
+        play = con.execute("INSERT INTO plays(item_id,played_at,album,source,undated) VALUES(?,?,?,?,?)",
+                           (item, at, album, source, int(bool(r.get("undated"))))).lastrowid
     raw = zlib.compress(json.dumps(r.get("raw") or {}, ensure_ascii=False).encode())
     con.execute("INSERT INTO events(source,source_id,play_id,played_at,received_at,raw) VALUES(?,?,?,?,?,?)",
                 (source, r["source_id"], play, at, int(time.time()), raw))

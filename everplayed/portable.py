@@ -25,7 +25,7 @@ def name():
     return f"everplayed-backup-{time.strftime('%Y-%m-%d')}.zip"
 
 
-def _iso(t):
+def iso(t):
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
 
 
@@ -37,12 +37,13 @@ def _plays(con, hidden):
     for r in con.execute("SELECT DISTINCT play_id, source FROM events ORDER BY play_id, source"):
         sources.setdefault(r["play_id"], []).append(r["source"].replace(" ", "-"))
     yield COLUMNS
-    for r in con.execute("SELECT p.id, p.played_at, p.album, p.source, i.id AS item, i.kind, i.title, i.artist, i.show_id, i.season,"
+    for r in con.execute("SELECT p.id, p.played_at, p.undated, p.album, p.source, i.id AS item, i.kind, i.title, i.artist, i.show_id, i.season,"
                          " i.episode, i.year, i.duration_ms, s.title AS show FROM plays p JOIN items i ON i.id=p.item_id"
-                         " LEFT JOIN shows s ON s.id=i.show_id WHERE p.hidden=? ORDER BY p.played_at DESC, p.id DESC", (hidden,)):
+                         " LEFT JOIN shows s ON s.id=i.show_id WHERE p.hidden=? ORDER BY p.undated, p.played_at DESC, p.id DESC", (hidden,)):
         own, show = dict(ids.get((False, r["item"]), {})), ids.get((True, r["show_id"]), {}) if r["show_id"] else {}
         main = [own.pop(k, None) for k in ("imdb", "tmdb", "tvdb")]
-        yield [r["id"], _iso(r["played_at"]), r["played_at"], r["kind"], r["title"], r["artist"], r["album"], r["show"], r["season"],
+        by = iso(r["played_at"])
+        yield [r["id"], f"before {by}" if r["undated"] else by, None if r["undated"] else r["played_at"], r["kind"], r["title"], r["artist"], r["album"], r["show"], r["season"],
                r["episode"], r["year"], r["duration_ms"] and round(r["duration_ms"] / 1000), *main,
                *(show.get(k) for k in ("imdb", "tmdb", "tvdb")), " ".join(f"{k}:{v}" for k, v in own.items()),
                " ".join(sources.get(r["id"]) or [r["source"]])]
@@ -103,11 +104,11 @@ def create(path: Path) -> dict:
                     f.write(line.encode())
             with _Member(z, "schema.sql", sums) as f:
                 f.write("".join(r[0] + ";\n\n" for r in con.execute("SELECT sql FROM sqlite_master WHERE sql IS NOT NULL")).encode())
-            manifest = {"format": FORMAT, "format_version": 1, "made_at": _iso(time.time()), "made_by": f"Everplayed {__version__}",
+            manifest = {"format": FORMAT, "format_version": 1, "made_at": iso(time.time()), "made_by": f"Everplayed {__version__}",
                         "plays": one("SELECT COUNT(*) FROM plays WHERE NOT hidden"), "removed_plays": one("SELECT COUNT(*) FROM plays WHERE hidden"),
                         "reports": one("SELECT COUNT(*) FROM events"),
-                        "first_play": _iso(one("SELECT COALESCE(MIN(played_at),0) FROM live")),
-                        "last_play": _iso(one("SELECT COALESCE(MAX(played_at),0) FROM live")), "repairs": db.get("repairs", [])}
+                        "first_play": iso(one("SELECT COALESCE(MIN(played_at),0) FROM live WHERE NOT undated")),
+                        "last_play": iso(one("SELECT COALESCE(MAX(played_at),0) FROM live WHERE NOT undated")), "repairs": db.get("repairs", [])}
             con.close()
             with _Member(z, "everplayed.db", sums) as f, open(tmp, "rb") as source:
                 while chunk := source.read(1 << 20):
