@@ -152,10 +152,24 @@ Import in any order, as often as you like. Importing again adds only what's new.
 | **Simkl** | Create an app in Simkl's developer settings, then enter its client ID. It's then checked once a day, which is the most Simkl allows. |
 | **Netflix** | Upload the CSV from *Download all* on your [viewing activity](https://www.netflix.com/viewingactivity) page. That only has dates. For exact times, request a copy of your information from Netflix and upload that. |
 | **Prime Video** | Request your Prime Video data from Amazon and upload the ZIP, or use the file made by [this browser script](https://github.com/caret-collective/watch-history-exporter-for-amazon-prime-video). |
+| **Your own list** | Upload a CSV, described below. |
 
 Netflix and Prime Video have no way for apps to connect, so repeat those imports to stay up to date. Their files don't say
 what you finished: films need 10 minutes in total and episodes a few, and sittings close together count as one play. If a
 file covers several profiles, you're asked which is yours. Netflix blanks the names of some shows it no longer has, and those are left out.
+
+**Your own list** suits anything else, such as cinema trips or an old Plex or Tautulli database. Make a CSV with one play per
+row and these column names:
+
+| Column | |
+|---|---|
+| `date` | Needed. `2020-07-13` if you only know the day, or `2020-07-13T20:15:00Z`. Times are UTC unless they say otherwise. |
+| `type` | Needed. `movie`, `episode` or `track`. |
+| `title` | Needed, except for an episode with a number. |
+| `show`, `season`, `episode` | For episodes. `show` is needed. |
+| `artist`, `album` | For tracks. `artist` is needed. |
+| `year`, `imdb`, `tmdb`, `tvdb`, `show_imdb`, `show_tmdb`, `show_tvdb` | Optional. They help match the play with other services. |
+| `source` | Optional. Where the row came from. If your list has one play from two places, naming both lets them be counted once. |
 
 ## Pictures
 

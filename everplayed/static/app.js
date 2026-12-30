@@ -357,7 +357,8 @@ async function settings() {
   <section class="card"><h3>From a file</h3><p class="soft">Choose a ZIP, JSON or CSV file. These work:</p>
     <ul class="steps soft"><li>Spotify: “Extended streaming history” from your account's privacy page. It can take up to 30 days to arrive.</li><li>Trakt: Settings, Data, Export.</li><li>ListenBrainz: Settings, Export data.</li><li>Last.fm: a CSV made by an export tool.</li>
       <li>Netflix: “Download all” at the bottom of your <a href="https://www.netflix.com/viewingactivity" target="_blank" rel="noopener">viewing activity</a>, or the full copy of your information from Netflix, which has exact times.</li>
-      <li>Prime Video: the Prime Video data you request from Amazon.</li></ul>
+      <li>Prime Video: the Prime Video data you request from Amazon.</li>
+      <li>Your own list: a CSV with <code>date</code>, <code>type</code> (movie, episode or track) and <code>title</code> columns. Add <code>show</code>, <code>season</code> and <code>episode</code> for TV, and <code>artist</code> for music.</li></ul>
     <p class="soft small">Netflix and Prime Video don't say what you finished, so anything played for only a few minutes is left out. Repeat these to stay up to date.</p>
     <form class="stack" id="file"><label>File<input type="file" name="file" required accept=".zip,.json,.jsonl,.csv"></label><label>Your profile, if the file has several (Netflix, Prime Video)<input name="profile" autocomplete="off"></label><button>Import file</button></form><div class="job" id="job-file" role="status"></div></section>
   <section class="card"><h3>From ListenBrainz</h3><form class="stack" id="lb"><label>Username<input name="user" required autocomplete="off"></label><p class="soft small" id="lbok" hidden>✓ Username found and saved</p>

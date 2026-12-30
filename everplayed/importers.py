@@ -186,6 +186,58 @@ def lastfm_csv(text):
     return "lastfm-csv" if exact else "lastfm-csv-minutes", out, skipped
 
 
+def _day_or_time(text):
+    """(Unix seconds, whether only the day is known). A day on its own becomes noon, local time."""
+    text = text.strip()
+    try:
+        return int(datetime.strptime(text, "%Y-%m-%d").replace(hour=12).timestamp()), True
+    except ValueError:
+        return _csv_date(text), False
+
+
+def _whole(text):
+    """A whole number, or None. Spreadsheets like to turn 3 into 3.0."""
+    try:
+        return int(float(text))
+    except (ValueError, OverflowError):
+        return None
+
+
+def plays_csv(text):
+    """A list of plays with a type on each row: made by hand, or by Everplayed. None if it isn't one."""
+    lines = text.lstrip("\ufeff")
+    first = lines.split("\n", 1)[0]
+    rows = csv.reader(io.StringIO(lines), delimiter=max(",;\t", key=first.count))
+    head = [c.strip().lower() for c in next(rows, [])]
+    kind = next((c for c in ("type", "kind") if c in head), None)
+    date = next((c for c in ("played_at", "watched_at", "date") if c in head), None)
+    if not kind or not date or "title" not in head:
+        return None
+    groups, skipped = {}, 0
+    for row in rows:
+        if not any(c.strip() for c in row):
+            continue
+        v = {k: c.strip() for k, c in zip(head, row, strict=False) if c.strip()}
+        at, day = _day_or_time(v.get(date, ""))
+        season, episode = _whole(v.get("season", "")), _whole(v.get("episode", ""))
+        what = {"film": "movie"}.get(v.get(kind, "").lower(), v.get(kind, "").lower())
+        report = {"kind": what, "title": v.get("title") or (f"Episode {episode}" if what == "episode" and episode is not None else None),
+                  "played_at": at, "artist": v.get("artist"), "album": v.get("album"), "show": v.get("show"), "season": season,
+                  "episode": episode, "year": _whole(v.get("year", "")), "ids": {k: v.get(k) for k in ("imdb", "tmdb", "tvdb")},
+                  "show_ids": {k: v.get("show_" + k) for k in ("imdb", "tmdb", "tvdb")}, "raw": v,
+                  "source_id": "|".join(str(x) for x in (v.get(date), what, ingest.norm(v.get("show") or v.get("artist")), season, episode,
+                                                         ingest.norm(v.get("title"))))}
+        if day:
+            report["window"] = 26 * 3600  # the day given and the real time can fall either side of midnight
+        if ingest.problem(report):
+            skipped += 1
+            continue
+        # Lists gathered from several places can hold one play twice. Naming where each row came from lets those be matched.
+        origin = re.sub(r"[^a-z0-9]+", "-", (v.get("source") or "").lower()).strip("-")
+        groups.setdefault("csv" + (f":{origin}" if origin else ""), []).append(report)
+    return [(source, reports, 0) for source, reports in groups.items()] + [("none", [], skipped)]
+
+
 def _json_rows(data):
     text = data.decode("utf-8-sig")
     try:
@@ -219,6 +271,9 @@ def parse(name, data, profile=None):
     """Yield (source, reports, skipped) from one file."""
     if name.lower().endswith(".csv"):
         text = data.decode("utf-8-sig", "replace")
+        if (listed := plays_csv(text)) is not None:
+            yield from listed
+            return
         yield _streaming_csv(text, profile) or lastfm_csv(text)
         return
     rows = _json_rows(data)
