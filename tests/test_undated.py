@@ -122,7 +122,7 @@ def test_an_older_database_is_upgraded(tmp_path, plays):
       INSERT INTO plays VALUES(1,1,1750000000,NULL,'plex',0),(2,1,1650000000,NULL,'plex',1); PRAGMA user_version=2;""")
     old.close()
     db._ready.clear()
-    assert one() == [(T, 0)] and plays("PRAGMA user_version") == 3
+    assert one() == [(T, 0)] and plays("PRAGMA user_version") == 4
     with db.write() as con:
         ingest.forget_dates(con, [1])
     with db.read() as con:

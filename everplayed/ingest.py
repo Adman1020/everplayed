@@ -9,7 +9,10 @@ A "report" is a dict:
   show, season, episode, show_ids       (episodes)
   year, duration_ms, image, show_image, ids, raw   (optional)
   undated    True if it was watched at some unknown time, no later than played_at
+  span       (since, until): when a track may really have started, if the source only knows when it was last resumed
+  part_of    source_id of an earlier report from the same source, when this is the rest of that same listen
 """
+import difflib
 import json
 import re
 import time
@@ -24,6 +27,8 @@ WINDOW = {"track": 10 * 60, "movie": 12 * 3600, "episode": 12 * 3600}
 # Two reports this close from one service can't be two plays, so the service has a duplicate of its own.
 # Films and episodes get longer, because Trakt and Plex can report one viewing at the start or a pause, and again at the end.
 ECHO = {"track": 25, "movie": 90 * 60, "episode": 90 * 60}
+# Songs reported this close together by two services are one play, even if the services name the song differently.
+MOMENT = 10
 UNKNOWN = "Unknown episode"  # stands for a different one each time
 
 _NOISE = re.compile(
@@ -156,6 +161,16 @@ def _alike(r, key, show_id, other):
         and not re.fullmatch(r"episode \d+", norm(r["title"]))
 
 
+def _core(title):
+    """A song's name without "(feat. ...)", "- Radio Edit" and the like."""
+    return norm(re.sub(r"\s*[\(\[].*?[\)\]]|\s+-\s.*$", "", _NOISE.sub("", title))) or norm(title)
+
+
+def _same_song(a, b):
+    """Close enough to be one song under two names, given that both started at the same moment."""
+    return difflib.SequenceMatcher(None, _core(a), _core(b)).ratio() > 0.8
+
+
 def echo(kind, title, ms):
     """How close two reports from one service have to be to describe one play."""
     if kind == "track" or not ms:
@@ -207,10 +222,28 @@ def _match(con, source, r, item, key, show_id):
                                  f" AND {near} ORDER BY p.played_at LIMIT 1", args).fetchone()
         if row:
             return row[0], item
+        # A song paused and finished later: one service gives the start, the other only when it was resumed.
+        since, until = r.get("span") or (None, None)
+        row = kind == "track" and con.execute(
+            "SELECT p.id, p.source, p.played_at FROM plays p WHERE p.item_id=:item AND EXISTS(SELECT 1 FROM events e WHERE e.play_id=p.id"
+            " AND (e.played_at BETWEEN :since AND :until OR :at BETWEEN e.since AND e.until))"
+            " AND NOT EXISTS(SELECT 1 FROM events e WHERE e.play_id=p.id AND e.source=:source) ORDER BY p.played_at DESC LIMIT 1",
+            args | {"since": since, "until": until}).fetchone()
+        if row:
+            if at < row["played_at"] and not since:
+                con.execute("UPDATE plays SET played_at=? WHERE id=?", (at, row["id"]))
+            return row["id"], item
     for other in con.execute(f"SELECT p.id AS play, i.* FROM plays p CROSS JOIN items i ON i.id=p.item_id WHERE +i.kind=:kind"
                              f" AND p.played_at BETWEEN :low2 AND :high2 AND {near} ORDER BY p.played_at", args):
         if other["id"] != item and _alike(r, key, show_id, other):
             return other["play"], other["id"]
+    if kind == "track":
+        for other in con.execute("SELECT p.id AS play, i.id, i.title FROM plays p CROSS JOIN items i ON i.id=p.item_id WHERE +i.kind='track'"
+                                 " AND p.played_at BETWEEN :low2 AND :high2 AND EXISTS(SELECT 1 FROM events e WHERE e.play_id=p.id"
+                                 " AND ABS(e.played_at-:at)<=:moment) AND NOT EXISTS(SELECT 1 FROM events e WHERE e.play_id=p.id"
+                                 " AND e.source=:source) ORDER BY ABS(p.played_at-:at)", args | {"moment": MOMENT}):
+            if _same_song(r["title"], other["title"]):
+                return other["play"], other["id"]
     return None, item
 
 
@@ -261,6 +294,9 @@ def add(con, source, r) -> str:
     found, (key, artist_key, show_id) = _find_item(con, r)
     if r.get("undated"):
         play, item = _seen(con, found, r["played_at"]), found
+    elif r.get("part_of") and (row := con.execute("SELECT p.id, p.item_id FROM events e JOIN plays p ON p.id=e.play_id WHERE e.source=?"
+                                                  " AND e.source_id=?", (source, r["part_of"])).fetchone()):
+        play, item = row
     else:
         play, item = _match(con, source, r, found, key, show_id)
         if play is None and r["kind"] != "track":
@@ -279,8 +315,8 @@ def add(con, source, r) -> str:
         play = con.execute("INSERT INTO plays(item_id,played_at,album,source,undated) VALUES(?,?,?,?,?)",
                            (item, at, album, source, int(bool(r.get("undated"))))).lastrowid
     raw = zlib.compress(json.dumps(r.get("raw") or {}, ensure_ascii=False).encode())
-    con.execute("INSERT INTO events(source,source_id,play_id,played_at,received_at,raw) VALUES(?,?,?,?,?,?)",
-                (source, r["source_id"], play, at, int(time.time()), raw))
+    con.execute("INSERT INTO events(source,source_id,play_id,played_at,received_at,raw,since,until) VALUES(?,?,?,?,?,?,?,?)",
+                (source, r["source_id"], play, at, int(time.time()), raw, *(r.get("span") or (None, None))))
     return "merged" if matched else "new"
 
 

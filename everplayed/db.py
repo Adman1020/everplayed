@@ -42,7 +42,9 @@ CREATE INDEX IF NOT EXISTS plays_item ON plays(item_id, played_at);
 CREATE TABLE IF NOT EXISTS events(
   id INTEGER PRIMARY KEY, source TEXT NOT NULL, source_id TEXT NOT NULL,
   play_id INTEGER REFERENCES plays(id), played_at INTEGER NOT NULL,
-  received_at INTEGER NOT NULL, raw BLOB, UNIQUE(source, source_id));
+  received_at INTEGER NOT NULL, raw BLOB,
+  since INTEGER, until INTEGER,       -- when it may really have started, if played_at could be far too late
+  UNIQUE(source, source_id));
 CREATE INDEX IF NOT EXISTS events_play ON events(play_id);
 -- Pictures found by artwork.py. file is NULL when none was found; key is an artist, "artist|album", or a show's or film's id.
 CREATE TABLE IF NOT EXISTS art(
@@ -78,6 +80,13 @@ def _upgrade(con):
         if "undated" not in {r["name"] for r in con.execute("PRAGMA table_info(plays)")}:
             con.execute("ALTER TABLE plays ADD COLUMN undated INTEGER NOT NULL DEFAULT 0")
         con.execute("PRAGMA user_version=3")
+        con.execute("COMMIT")
+    if con.execute("PRAGMA user_version").fetchone()[0] < 4:
+        con.execute("BEGIN IMMEDIATE")
+        have = {r["name"] for r in con.execute("PRAGMA table_info(events)")}
+        for column in {"since", "until"} - have:
+            con.execute(f"ALTER TABLE events ADD COLUMN {column} INTEGER")
+        con.execute("PRAGMA user_version=4")
         con.execute("COMMIT")
 
 

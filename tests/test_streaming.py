@@ -158,4 +158,4 @@ def test_nameless_shows_already_imported_are_tidied_away(add, plays):
         con.execute("PRAGMA user_version=1")
     db._ready.clear()
     assert plays() == 2 and plays("SELECT COUNT(*) FROM plays") == 3
-    assert plays("PRAGMA user_version") == 3
+    assert plays("PRAGMA user_version") == 4

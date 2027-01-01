@@ -218,6 +218,9 @@ services again.
 - **Two services, one play.** The same song on two different services within about 10 minutes counts once. For a film or
   episode it's 12 hours. Songs on repeat always count each time. A film or episode reported twice
   by one service within about 90 minutes (less for short ones) counts once, because that's usually a pause.
+- **Spotify's history and pauses.** Spotify's export only says when a song stopped, so a song you paused and finished
+  later looks like a second play. Everplayed works out when it began from the song before it. It also joins one listen
+  that was split in pieces, and uses the real time for songs played offline. A few unclear ones can still count twice.
 
 <details>
 <summary><strong>How plays are matched</strong></summary>

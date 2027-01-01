@@ -82,9 +82,57 @@ def spotify_row(r):
         source, album, uri = "spotify-export-year", None, ""
     if ms < 30000 or not title or not artist:
         return None
-    return source, {"kind": "track", "title": title, "artist": artist, "album": album, "played_at": end - ms // 1000,
+    start = end - ms // 1000
+    # Songs played without a connection can be logged much later. Spotify then also says when it really started.
+    offline = r.get("offline") and r.get("offline_timestamp") or 0
+    offline = int(offline / 1000 if offline > 10**11 else offline)
+    if start - 60 * 86400 < offline < start:
+        start = offline
+    return source, {"kind": "track", "title": title, "artist": artist, "album": album, "played_at": start,
                     "source_id": f"{end}|{uri or artist + '|' + title}|{ms}",
                     "ids": {"spotify": uri.rsplit(":", 1)[-1]} if uri else {}, "raw": r}
+
+
+FINISHED = ("trackdone", "fwdbtn", "backbtn")  # Spotify's reasons for stopping that end a listen for good
+
+
+def spotify_history(rows):
+    """(reports, skipped) from a file of extended history, with each listen seen alongside those around it.
+
+    Spotify adds a row each time playback stops, giving when it stopped and how long was heard. So a pause hides when a
+    song began, closing the app splits one listen into several rows, and songs heard offline can all carry one late time.
+    """
+    rows = sorted((r for r in rows if isinstance(r, dict) and r.get("ts")), key=lambda r: r["ts"])
+    longest, together, heard, before = {}, {}, [], None
+    song = began = unfinished = None
+    for r in rows:
+        end, got = _epoch(r["ts"]), spotify_row(r)
+        start = end - (r.get("ms_played") or 0) // 1000
+        if not (unfinished and song and song == r.get("spotify_track_uri")):
+            # After a gap it was probably next in the queue, then paused. So it began when the song before it ended.
+            began = before if before and 60 < start - before < 86400 else start
+        song, unfinished = r.get("spotify_track_uri"), r.get("reason_end") not in FINISHED
+        if got:
+            heard.append((end, began, r, got[1]))
+            longest[song] = max(longest.get(song, 0), r["ms_played"])
+            together[end] = together.get(end, 0) + 1
+        before = end
+    last = None
+    for end, began, r, report in heard:
+        start, ms, song = end - r["ms_played"] // 1000, r["ms_played"], r.get("spotify_track_uri")
+        if report["played_at"] < start:
+            pass  # played offline, and Spotify knew when
+        elif together[end] >= 3:
+            report["span"] = (start - 86400, end)
+        elif 60 < start - began < 86400:
+            report["span"] = (began - 30, began + 30)
+        if last and song and last["song"] == song and together[end] < 3 and -5 <= start - last["end"] < 600 \
+                and last["why"] not in FINISHED and last["ms"] + ms <= longest[song] * 1.03 + 3000:
+            report["part_of"] = last["id"]
+            last |= {"end": end, "ms": last["ms"] + ms, "why": r.get("reason_end")}
+        else:
+            last = {"song": song, "end": end, "ms": ms, "why": r.get("reason_end"), "id": report["source_id"]}
+    return [report for *_, report in heard], len(rows) - len(heard)
 
 
 def trakt_row(r):
@@ -286,7 +334,11 @@ def parse(name, data, profile=None):
         yield streaming.prime_json(rows)
         return
     convert = next(filter(None, map(recognise, rows)), None)
-    if convert:
+    if convert is spotify_row and "ts" in next(filter(recognise, rows)):
+        reports, skipped = spotify_history(rows)
+        yield "spotify-export", reports, 0
+        yield "none", [], skipped + sum(1 for r in rows if not isinstance(r, dict) or not r.get("ts"))
+    elif convert:
         yield from _grouped(rows, convert)
 
 

@@ -56,7 +56,7 @@ Open it with any SQLite tool, such as DB Browser for SQLite.
 - `items`: each track, film and episode. `plays.item_id` points here.
 - `shows`: TV shows. `items.show_id` points here.
 - `ids`: IDs in other databases. `ref` is an `items.id`, or a `shows.id` where `kind` is `show`.
-- `events`: the reports. `raw` is JSON compressed with zlib. `reports.jsonl` has the same thing uncompressed.
+- `events`: the reports. `raw` is JSON compressed with zlib. `reports.jsonl` has the same thing uncompressed. `since` and `until` are filled in when the song may have begun much earlier than `played_at`.
 
 For example, the ten most played artists:
 
