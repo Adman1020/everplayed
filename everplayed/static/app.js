@@ -121,10 +121,10 @@ const pointName = (d, long) => {
     : { month: "short", year: "numeric" });
 };
 /** Columns of plays over time: hover or tab for values, table underneath. */
-function chart(box, points) {
+function chart(box, points, noun = "play") {
   if (!points.length) { box.innerHTML = html`<p class="soft">No plays in this period.</p>`; return; }
   box.innerHTML = html`<div class="chart"></div><details><summary>Show as a table</summary><div class="scroll"><table>
-    <thead><tr><th>When</th><th>Plays</th></tr></thead><tbody>${[...points].reverse().map(p =>
+    <thead><tr><th>When</th><th>${noun[0].toUpperCase() + noun.slice(1)}s</th></tr></thead><tbody>${[...points].reverse().map(p =>
       html`<tr><td>${pointName(p.date, true)}</td><td>${num(p.plays)}</td></tr>`)}</tbody></table></div></details>`;
   const plot = box.firstElementChild, H = 210, top = 10, foot = 24;
   const max = Math.max(...points.map(p => p.plays), 1);
@@ -141,13 +141,13 @@ function chart(box, points) {
     const every = Math.ceil(76 / slot);
     points.forEach((p, i) => {
       const x = left + i * slot + (slot - w) / 2, h = y(0) - y(p.plays), c = Math.min(r, h), name = pointName(p.date, true);
-      out += `<g tabindex="0" role="img" aria-label="${esc(name)}: ${count(p.plays, "play")}" data-tip="${esc(name)}: ${count(p.plays, "play")}">
+      out += `<g tabindex="0" role="img" aria-label="${esc(name)}: ${count(p.plays, noun)}" data-tip="${esc(name)}: ${count(p.plays, noun)}">
         <rect class="hit" x="${left + i * slot}" y="${top}" width="${slot}" height="${H - top - foot}"/>
         ${h ? `<path class="col" d="M${x} ${y(0)}v${-(h - c)}q0 ${-c} ${c} ${-c}h${w - 2 * c}q${c} 0 ${c} ${c}v${h - c}z"/>` : ""}</g>`;
       if (i % every === 0 && left + i * slot + 60 <= W)
         out += `<text x="${left + i * slot}" y="${H - 6}">${esc(pointName(p.date))}</text>`;
     });
-    plot.innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="group" aria-label="Plays over time">${out}</svg>`;
+    plot.innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="group" aria-label="${esc(noun)}s over time">${out}</svg>`;
   };
   draw();
   new ResizeObserver(draw).observe(plot);
@@ -231,6 +231,12 @@ const pages = {
       k => link("top/" + k, { period: q.period }), "What to rank")}${periodMenu(q.period || "", t.first)}</div>${ranking(rows, by)}
       ${rows.length >= (q.limit || 50) && rows.length < 500 && html`<p></p><a class="button" href="${link("top/" + by, { period: q.period, limit: 500 })}">Show more</a>`}`;
     document.getElementById("period").onchange = e => { location.hash = link("top/" + by, { period: e.target.value }); };
+  },
+
+  /** Kept in its own file, and only fetched when it's opened. */
+  async insights(q) {
+    const { insights } = await import("./insights.js" + new URL(import.meta.url).search);
+    await insights(q, { page, html, Safe, link, get, num, count, date, art, seg, span, periodMenu, chart, pointName });
   },
 
   async artist(q) {

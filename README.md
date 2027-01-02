@@ -25,6 +25,8 @@ one file on your own machine, with an open API, so that can't happen to it.
 - **Brings your past with you.** Imports from Spotify, Last.fm, ListenBrainz, Trakt, Simkl, Netflix and Prime Video.
 - **Counts each play once**, even when several services report it.
 - **Shows it clearly.** Every artist, album, track, film and show has its own page, with plays over time.
+- **Finds the patterns.** An Insights page with your busiest days, streaks, favourites over the years, when you listen and
+  what you played on this day.
 - **Tells you if it breaks.** A message by ntfy, Pushover, Telegram, Discord, Slack, Gotify or webhook when a connection stops working.
 - **Works with other apps.** Read your history or send plays through the API. It also accepts ListenBrainz scrobblers.
 - **Yours to take away.** Nightly backups, to your own cloud storage too, in open formats that explain themselves.
@@ -33,6 +35,8 @@ one file on your own machine, with an open API, so that can't happen to it.
 <img src="docs/history.png" width="290" alt="History on a phone: films, episodes and tracks listed by day">
 &nbsp;&nbsp;
 <img src="docs/top.png" width="290" alt="Most played artists on a phone, with a bar and a count for each">
+<br><br>
+<img src="docs/insights.png" width="620" alt="Insights: plays in every month since 2019, records such as the longest streak, and a grid of plays by weekday and hour">
 <br><sub>Screenshots use sample data.</sub>
 </div>
 
@@ -245,6 +249,7 @@ token, so plays from different apps can be matched. The full reference is at `/d
 | `GET /api/top/{by}` | Most played `artist`, `album`, `track`, `movie` or `show` |
 | `GET /api/timeline` | Plays per day, month or year |
 | `GET /api/totals` | Counts, first play and last play |
+| `GET /api/insights` | What the Insights page shows, for a `type` of `music`, `tv` or `movie`, with `from` and `to` |
 | `GET /api/search?q=` | Search |
 | `GET /api/status` | Whether each connection is working |
 | `GET /api/export` | Everything, as JSON or CSV |

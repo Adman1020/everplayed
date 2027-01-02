@@ -21,7 +21,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
 
-from . import __version__, alerts, artwork, auth, cloud, db, importers, ingest, jellyfin, plex, plexuser, poller, portable, repair, spotify, stats, sync
+from . import __version__, alerts, artwork, auth, cloud, db, importers, ingest, insights, jellyfin, plex, plexuser, poller, portable, repair, spotify, stats, sync
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logging.getLogger("httpx").setLevel(logging.WARNING)
@@ -185,6 +185,13 @@ def get_top(by: str, f=Depends(filters), limit: int = Query(20, ge=1, le=500)):
     f.pop("kind")
     with db.read() as con:
         return stats.top(con, by, limit, **f)
+
+
+@app.get("/api/insights", dependencies=App, tags=["History"])
+def get_insights(kind: str = Query("music", alias="type", description="music, movie or tv"), start: str | None = FROM, to: str | None = TO):
+    """Patterns and records for a period: when you play things, favourites over time, streaks and the like."""
+    with db.read() as con:
+        return insights.insights(con, kind, stats.when(start), stats.when(to, end=True))
 
 
 @app.get("/api/search", dependencies=App, tags=["History"])
