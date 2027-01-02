@@ -24,7 +24,7 @@ one file on your own machine, with an open API, so that can't happen to it.
   in any of them, no Plex Pass, and you don't need to own the server.
 - **Brings your past with you.** Imports from Spotify, Last.fm, ListenBrainz, Trakt, Simkl, Netflix and Prime Video.
 - **Counts each play once**, even when several services report it.
-- **Shows it clearly.** Every artist, album, track, film and show has its own page, with plays over time.
+- **Shows it clearly.** Look up any year or month. Every artist, album, track, film and show has its own page, with plays over time.
 - **Finds the patterns.** An Insights page with your busiest days, streaks, favourites over the years, when you listen and
   what you played on this day.
 - **Tells you if it breaks.** A message by ntfy, Pushover, Telegram, Discord, Slack, Gotify or webhook when a connection stops working.

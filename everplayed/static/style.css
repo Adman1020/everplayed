@@ -80,8 +80,8 @@ button:disabled { opacity: .55; cursor: default; }
 .chart .grid { stroke: var(--line); }
 .chart .col { fill: var(--accent); }
 .chart .hit { fill: transparent; }
-.chart g:hover .hit, .chart g:focus .hit { fill: var(--wash); }
-.chart g { outline: none; }
+.chart :is(g, a):is(:hover, :focus) .hit { fill: var(--wash); }
+.chart :is(g, a) { outline: none; }
 #tip { position: fixed; z-index: 9; background: var(--ink); color: var(--bg); padding: 5px 10px; border-radius: 6px; font-size: 14px; pointer-events: none; white-space: nowrap; }
 details summary { cursor: pointer; color: var(--soft); font-size: 14px; padding: 6px 0; }
 .scroll { max-height: 260px; overflow: auto; }
@@ -119,14 +119,20 @@ ol.steps li { margin: 0 0 8px; }
   .hero .art.tall { height: 124px; }
 }
 
+.on { margin: 18px 0 12px; }
+.oneday ~ #plays .day { display: none; }
+.when { display: flex; flex-wrap: wrap; gap: 6px; }
+.when .button, .when button { padding: 8px 13px; }
+@media (min-width: 601px) { .when { margin-left: auto; } }
+
 /* Insights */
 :root { --h0: #eaefed; --h1: #7fbfba; --h2: #52a39d; --h3: #2b8a84; --h4: #0b6a66; --h5: #064441; }
 @media (prefers-color-scheme: dark) { :root { --h0: #27312f; --h1: #24615c; --h2: #2a827b; --h3: #35a99f; --h4: #74ccc4; --h5: #bdeee9; } }
 .s0 { background: var(--h0); } .s1 { background: var(--h1); } .s2 { background: var(--h2); } .s3 { background: var(--h3); } .s4 { background: var(--h4); } .s5 { background: var(--h5); }
 #insights section { min-width: 0; }
 .heat { display: grid; grid-template-columns: auto repeat(var(--columns), minmax(0, 1fr)); gap: 2px; font-size: 12px; color: var(--soft); font-variant-numeric: tabular-nums; }
-.heat i { height: 20px; border-radius: 3px; }
-.heat i:hover { outline: 2px solid var(--ink); }
+.heat :is(i, a[class]) { height: 20px; border-radius: 3px; }
+.heat :is(i, a[class]):hover { outline: 2px solid var(--ink); }
 .heat .side { padding-right: 8px; white-space: nowrap; line-height: 20px; }
 .heat .top { width: 0; white-space: nowrap; }
 .key { display: flex; align-items: center; gap: 3px; margin: 8px 0 0; }
@@ -146,9 +152,9 @@ ol.steps li { margin: 0 0 8px; }
 .who { display: flex; justify-content: space-between; gap: 10px; }
 .who a { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .spark { display: flex; gap: 2px; height: 56px; border-bottom: 1px solid var(--line); margin-top: 4px; }
-.spark span { flex: 1; display: flex; align-items: flex-end; justify-content: center; }
-.spark span:hover { background: var(--wash); }
+.spark > * { flex: 1; display: flex; align-items: flex-end; justify-content: center; }
+.spark > :hover { background: var(--wash); }
 .spark i { width: 100%; max-width: 24px; background: var(--accent); border-radius: 3px 3px 0 0; }
 .ends { display: flex; justify-content: space-between; }
-@media (max-width: 600px) { .heat i { height: 16px; } .heat .side { line-height: 16px; padding-right: 5px; } .chapters .what > .small { white-space: normal; } .chapters li { gap: 9px; grid-template-columns: auto auto minmax(0, 1fr) 84px; } }
-@media (forced-colors: active) { .heat i, .key i, .spark i { forced-color-adjust: none; } }
+@media (max-width: 600px) { .heat :is(i, a[class]) { height: 16px; } .heat .side { line-height: 16px; padding-right: 5px; } .chapters .what > .small { white-space: normal; } .chapters li { gap: 9px; grid-template-columns: auto auto minmax(0, 1fr) 84px; } }
+@media (forced-colors: active) { .heat :is(i, a[class]), .key i, .spark i { forced-color-adjust: none; } }

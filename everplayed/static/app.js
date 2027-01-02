@@ -121,7 +121,7 @@ const pointName = (d, long) => {
     : { month: "short", year: "numeric" });
 };
 /** Columns of plays over time: hover or tab for values, table underneath. */
-function chart(box, points, noun = "play") {
+function chart(box, points, noun = "play", href = null) {
   if (!points.length) { box.innerHTML = html`<p class="soft">No plays in this period.</p>`; return; }
   box.innerHTML = html`<div class="chart"></div><details><summary>Show as a table</summary><div class="scroll"><table>
     <thead><tr><th>When</th><th>${noun[0].toUpperCase() + noun.slice(1)}s</th></tr></thead><tbody>${[...points].reverse().map(p =>
@@ -141,9 +141,10 @@ function chart(box, points, noun = "play") {
     const every = Math.ceil(76 / slot);
     points.forEach((p, i) => {
       const x = left + i * slot + (slot - w) / 2, h = y(0) - y(p.plays), c = Math.min(r, h), name = pointName(p.date, true);
-      out += `<g tabindex="0" role="img" aria-label="${esc(name)}: ${count(p.plays, noun)}" data-tip="${esc(name)}: ${count(p.plays, noun)}">
+      const open = href && p.plays ? `a href="${esc(href(p))}"` : `g tabindex="0" role="img"`;
+      out += `<${open} aria-label="${esc(name)}: ${count(p.plays, noun)}" data-tip="${esc(name)}: ${count(p.plays, noun)}">
         <rect class="hit" x="${left + i * slot}" y="${top}" width="${slot}" height="${H - top - foot}"/>
-        ${h ? `<path class="col" d="M${x} ${y(0)}v${-(h - c)}q0 ${-c} ${c} ${-c}h${w - 2 * c}q${c} 0 ${c} ${c}v${h - c}z"/>` : ""}</g>`;
+        ${h ? `<path class="col" d="M${x} ${y(0)}v${-(h - c)}q0 ${-c} ${c} ${-c}h${w - 2 * c}q${c} 0 ${c} ${c}v${h - c}z"/>` : ""}</${open[0]}>`;
       if (i % every === 0 && left + i * slot + 60 <= W)
         out += `<text x="${left + i * slot}" y="${H - 6}">${esc(pointName(p.date))}</text>`;
     });
@@ -164,14 +165,28 @@ const showTip = e => {
 for (const t of ["pointerover", "pointerdown", "focusin"]) document.addEventListener(t, showTip);
 addEventListener("scroll", () => { tip.hidden = true; }, { passive: true });
 
+/** "2025", "April 2025" or "Saturday 12 April 2025", from a year, month or day. */
+const periodName = v => {
+  const [y, m, d] = v.split("-").map(Number);
+  return !m ? v : new Date(y, m - 1, d || 1).toLocaleDateString(undefined, d ? { weekday: "long", day: "numeric", month: "long", year: "numeric" } : { month: "long", year: "numeric" });
+};
+/** The year, month or day before or after. */
+const beside = (v, step) => {
+  const [y, m, d] = v.split("-").map(Number), t = m ? new Date(y, m - 1 + (d ? 0 : step), d ? d + step : 1) : new Date(y + step, 0, 1);
+  return [t.getFullYear(), m && two(t.getMonth() + 1), d && two(t.getDate())].filter(Boolean).join("-");
+};
 const PERIODS = [["", "All time"], ["7", "Last 7 days"], ["30", "Last 30 days"], ["365", "Last 12 months"]];
 const thisYear = new Date().getFullYear();
 /** Period menu value to API dates. */
+const two = n => String(n).padStart(2, "0");
 const span = v => !v ? {} : v.length === 4 ? { from: `${v}-01-01`, to: `${v}-12-31` }
+  : v.length === 7 ? { from: `${v}-01`, to: `${v}-${two(new Date(+v.slice(0, 4), +v.slice(5), 0).getDate())}` }
+  : v.length === 10 ? { from: v, to: v }
   : { from: Math.floor(new Date().setHours(0, 0, 0, 0) / 1000) - (v - 1) * 86400 };
 const periodMenu = (value, first) => {
   const years = [];
   for (let y = thisYear; y >= (first ? new Date(first * 1000).getFullYear() : thisYear); y--) years.push([String(y), String(y)]);
+  if (value && ![...PERIODS, ...years].some(([v]) => v === value)) years.unshift([value, periodName(value)]);
   return html`<select id="period" aria-label="Period">${[...PERIODS, ...years].map(([v, t]) =>
     html`<option value="${v}" ${v === value ? new Safe("selected") : ""}>${t}</option>`)}</select>`;
 };
@@ -200,22 +215,44 @@ async function thing({ title, sub, image, credit, tall, filter, noun, lists, row
   if (undated) await playList(undated, { ...filter, undated: true }, { days: false, limit: 25, ...row });
 }
 
+/** The year and month menus on the history page, with arrows either side once one is chosen. */
+function when(on, all, type) {
+  const now = new Date(), today = `${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())}`, first = all.first ? new Date(all.first * 1000).getFullYear() : thisYear;
+  const years = [], year = on.slice(0, 4), pick = (v, is) => is ? new Safe("selected") : "";
+  for (let y = thisYear; y >= first; y--) years.push(String(y));
+  if (on && !years.includes(year)) years.push(year);
+  const arrow = (step, mark, text) => {
+    const to = beside(on, step), past = step < 0 ? +to.slice(0, 4) >= first : to <= today.slice(0, to.length);
+    return past ? html`<a class="button" href="${link("", { type, on: to })}" aria-label="${text}: ${periodName(to)}" title="${periodName(to)}">${mark}</a>` : html`<button disabled aria-label="${text}">${mark}</button>`;
+  };
+  return html`<div class="when" role="group" aria-label="Date">${on && arrow(-1, "‹", "Earlier")}<select id="year" aria-label="Year"><option value="">Any date</option>${years.map(y =>
+      html`<option ${pick(y, y === year)}>${y}</option>`)}</select><select id="month" aria-label="Month" ${on ? "" : new Safe("hidden")}><option value="">All months</option>${[...Array(12).keys()].map(m => {
+      const v = two(m + 1);
+      return html`<option value="-${v}" ${pick(v, v === on.slice(5, 7))} ${`${year}-${v}` > today.slice(0, 7) ? new Safe("disabled") : ""}>${new Date(2023, m, 1).toLocaleDateString(undefined, { month: "long" })}</option>`;
+    })}</select>${on && arrow(1, "›", "Later")}</div>`;
+}
+
 // ---- pages ----
 const pages = {
   async ""(q) {
-    const [t, s] = await Promise.all([get("totals"), get("status")]);
-    if (!t.plays && !SOURCES.some(([k]) => s[k].connected)) {
+    const on = /^\d{4}(-\d\d){0,2}$/.test(q.on || "") ? q.on : "";
+    const [all, s, some] = await Promise.all([get("totals"), get("status"), on && get("totals", span(on))]), t = some || all;
+    if (!all.plays && !SOURCES.some(([k]) => s[k].connected)) {
       page.innerHTML = html`<div class="hero"><div><h1>Nothing recorded yet</h1><p class="soft">Connect Spotify, Plex, Jellyfin or Emby and your plays will appear here by themselves. You can also bring in your older history.</p>
         <a class="button" href="#/settings">Connect a service</a></div></div>`;
       return;
     }
     page.innerHTML = html`${notices(s)}<div class="bar">${seg([["", "All"], ["music", "Music"], ["movie", "Films"], ["tv", "TV"]], q.type || "",
-      type => link("", { type }), "Type")}</div>
+      type => link("", { type, on }), "Type")}${when(on, all, q.type)}</div>${on && html`<h1 class="${on.length === 10 ? "on oneday" : "on"}">${periodName(on)}</h1>`}
       <dl class="facts"><div><dt>Tracks played</dt><dd>${num(t.music)}</dd></div><div><dt>Films watched</dt><dd>${num(t.movie)}</dd></div>
-      <div><dt>Episodes watched</dt><dd>${num(t.tv)}</dd></div>${t.first && html`<div><dt>Since</dt><dd>${date(t.first)}</dd></div>`}</dl>
-      ${t.undated > 0 && ["", "movie", "tv"].includes(q.type || "") && html`<p class="soft small">Includes ${num(t.undated)} films and episodes <a href="${link("undated")}">watched on an unknown date</a>.</p>`}<div id="plays"></div>`;
+      <div><dt>Episodes watched</dt><dd>${num(t.tv)}</dd></div>${!on && t.first && html`<div><dt>Since</dt><dd>${date(t.first)}</dd></div>`}</dl>
+      ${!on && t.undated > 0 && ["", "movie", "tv"].includes(q.type || "") && html`<p class="soft small">Includes ${num(t.undated)} films and episodes <a href="${link("undated")}">watched on an unknown date</a>.</p>`}
+      ${on.length === 4 && t.plays > 0 && html`<p class="small"><a class="button" href="${link("insights", { type: q.type, period: on })}">Insights for ${on}</a></p>`}<div id="plays"></div>`;
+    const go = v => { location.hash = link("", { type: q.type, on: v }); }, year = document.getElementById("year"), month = document.getElementById("month");
+    year.onchange = () => go(year.value);
+    month.onchange = () => go(year.value + month.value);
     const box = document.getElementById("plays");
-    if (!await playList(box, { type: q.type })) box.innerHTML = html`<p class="soft">No plays yet. New ones appear a few minutes after you finish them.</p>`;
+    if (!await playList(box, { type: q.type, ...span(on) })) box.innerHTML = on ? html`<p class="soft">Nothing ${{ music: "listened to", movie: "watched", tv: "watched" }[q.type] || "played"} then.</p>` : html`<p class="soft">No plays yet. New ones appear a few minutes after you finish them.</p>`;
   },
 
   async undated() {
